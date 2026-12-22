@@ -17,8 +17,9 @@ sync engine, the tray indicator, and the GUI.
 
 - **Two-way sync** of a local folder with any Proton Drive folder (or the
   whole drive root, `/my-files`)
-- **Tray indicator** with live status: inactive / synchronized /
-  synchronizing / error. It implements the official Proton Drive tray icons
+- **Tray indicator** with live status using the official Proton Drive tray
+  icons: inactive / active (sign-in) / synchronized / synchronizing /
+  warning (incomplete scan) / offline / error
 - **Safe by design**:
   - the remote side is never permanently deleted by the app: mirrored
     deletions always move remote nodes to Proton trash, and deletions you
