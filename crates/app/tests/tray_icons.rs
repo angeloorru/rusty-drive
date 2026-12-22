@@ -1,0 +1,100 @@
+//! Integration tests: the bundled .ico tray icons decode correctly and
+//! the embedded set matches the files on disk.
+
+use std::path::Path;
+
+use proton_drive_gui::tray::icons::{IconSet, decode_ico};
+
+const NAMES: [&str; 10] = [
+    "Active",
+    "Error",
+    "Inactive",
+    "Offline",
+    "Offline.Dark",
+    "Paused",
+    "Paused.Dark",
+    "Synchronized",
+    "Synchronizing",
+    "Warning",
+];
+
+fn icon_path(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../resources/icons/notification")
+        .join(format!("{name}.ico"))
+}
+
+#[test]
+fn embedded_icons_decode_with_expected_sizes() {
+    for name in NAMES {
+        let frames = decode_ico(&std::fs::read(icon_path(name)).unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let widths: Vec<u32> = frames.iter().map(|f| f.width).collect();
+        let expected: Vec<u32> = if name == "Warning" {
+            vec![16, 24, 36, 48, 64]
+        } else {
+            vec![16, 24, 32, 48, 64]
+        };
+        assert_eq!(widths, expected, "{name}: sizes ascending");
+        for f in &frames {
+            assert_eq!(
+                f.data.len() as u32,
+                f.width * f.height * 4,
+                "{name} {0}x{1}: ARGB32 size",
+                f.width,
+                f.height
+            );
+        }
+    }
+}
+
+#[test]
+fn embedded_icons_have_real_alpha() {
+    for name in NAMES {
+        let frames = decode_ico(&std::fs::read(icon_path(name)).unwrap()).unwrap();
+        let small = &frames[0]; // 16x16
+        let alphas: std::collections::BTreeSet<u8> =
+            small.data.chunks_exact(4).map(|px| px[0]).collect();
+        assert!(
+            alphas.contains(&0) && alphas.contains(&255) && alphas.len() > 2,
+            "{name}: straight alpha expected, got {alphas:?}"
+        );
+    }
+}
+
+#[test]
+fn inactive_16px_golden_pixels() {
+    let frames = decode_ico(&std::fs::read(icon_path("Inactive")).unwrap()).unwrap();
+    let d = &frames[0];
+    let px = |x: u32, y: u32| {
+        let i = (y * d.width + x) as usize * 4;
+        &d.data[i..i + 4]
+    };
+    assert_eq!(px(0, 0), &[4, 128, 124, 143]);
+    assert_eq!(px(8, 8), &[255, 95, 93, 105]);
+    assert_eq!(px(0, 15), &[0, 0, 0, 0]);
+}
+
+#[test]
+fn load_embedded_matches_files_on_disk() {
+    let set = IconSet::load_embedded();
+    for name in NAMES {
+        let from_disk = decode_ico(&std::fs::read(icon_path(name)).unwrap()).unwrap();
+        let embedded = set.get(name).expect("embedded set has the icon");
+        assert_eq!(embedded, &from_disk, "{name}: embedded matches disk");
+    }
+    // Selection logic: dark variants only for paused/offline, unknown
+    // statuses fall back to Inactive.
+    for (status, dark, expected) in [
+        ("offline", false, "Offline"),
+        ("offline", true, "Offline.Dark"),
+        ("paused", false, "Paused"),
+        ("paused", true, "Paused.Dark"),
+        ("synchronized", true, "Synchronized"),
+        ("bogus", false, "Inactive"),
+    ] {
+        let pix = set.for_status(status, dark);
+        let reference = &set.get(expected).unwrap()[0];
+        assert_eq!(pix[0].data, reference.data, "{status} dark={dark}");
+    }
+}

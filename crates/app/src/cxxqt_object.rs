@@ -8,51 +8,12 @@
 //! foreign threads.
 
 use std::pin::Pin;
-use std::sync::OnceLock;
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use cxx_qt::CxxQtType;
 
 use crate::service::{self, Command, ServiceHandle};
+use crate::tray::{self, TrayEvent, TrayHandle};
 use crate::uistate::UiState;
-
-/// Opaque C++ tray handle. The tray is only ever touched on the Qt main
-/// thread (the controller's thread).
-struct TrayHandle(*mut qobject::TrayIcon);
-// SAFETY: all accesses happen on the Qt main thread via the controller.
-unsafe impl Send for TrayHandle {}
-
-// Tray event codes: the C++ callbacks are plain function pointers; they
-// push a code into this channel, drained by poll_events on the Qt thread.
-const EV_ACTIVATED: u8 = 1;
-const EV_SYNC_NOW: u8 = 2;
-const EV_OPEN_FOLDER: u8 = 3;
-const EV_SHOW_WINDOW: u8 = 4;
-const EV_QUIT: u8 = 5;
-
-static TRAY_EVENTS: OnceLock<(Sender<u8>, Receiver<u8>)> = OnceLock::new();
-
-fn push_tray_event(code: u8) {
-    if let Some((tx, _)) = TRAY_EVENTS.get() {
-        let _ = tx.send(code);
-    }
-}
-
-extern "C" fn tray_activated_cb() {
-    push_tray_event(EV_ACTIVATED);
-}
-extern "C" fn tray_sync_now_cb() {
-    push_tray_event(EV_SYNC_NOW);
-}
-extern "C" fn tray_open_folder_cb() {
-    push_tray_event(EV_OPEN_FOLDER);
-}
-extern "C" fn tray_show_window_cb() {
-    push_tray_event(EV_SHOW_WINDOW);
-}
-extern "C" fn tray_quit_cb() {
-    push_tray_event(EV_QUIT);
-}
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -68,42 +29,6 @@ pub mod qobject {
         #[qproperty(QString, state_json, cxx_name = "stateJson")]
         #[qproperty(bool, start_minimized, cxx_name = "startMinimized")]
         type AppController = super::AppControllerRust;
-    }
-
-    // QtWidgets bridge (tray indicator). cxx-qt-lib 0.10 has no widget
-    // support, so QApplication/QSystemTrayIcon are wrapped in cpp/qt_wrap.*
-    // SAFETY: every pointer here is created, owned, and destroyed by the
-    // C++ side; Rust only passes them through on the Qt main thread.
-    #[allow(clippy::missing_safety_doc)]
-    unsafe extern "C++" {
-        include!("qt_wrap.h");
-        type QApplication;
-        type TrayIcon;
-
-        fn qapp_new() -> *mut QApplication;
-        unsafe fn qapp_exec(app: *mut QApplication) -> i32;
-        unsafe fn qapp_process_events(app: *mut QApplication);
-        fn qapp_set_quit_on_last_window_closed(quit: bool);
-        fn qapp_quit();
-
-        fn tray_create() -> *mut TrayIcon;
-        unsafe fn tray_destroy(tray: *mut TrayIcon);
-        unsafe fn tray_show(tray: *mut TrayIcon);
-        unsafe fn tray_hide(tray: *mut TrayIcon);
-        unsafe fn tray_set_tooltip(tray: *mut TrayIcon, text: &QString);
-        unsafe fn tray_set_status(tray: *mut TrayIcon, status: &QString);
-        unsafe fn tray_show_message(tray: *mut TrayIcon, title: &QString, body: &QString);
-        #[rust_name = "tray_set_callbacks"]
-        unsafe fn traySetCallbacks(
-            tray: *mut TrayIcon,
-            // Raw C function pointers, passed as usize (cxx maps Rust `fn()`
-            // to its own wrapper type; the C++ side casts back).
-            activated: usize,
-            sync_now: usize,
-            open_folder: usize,
-            show_window: usize,
-            quit: usize,
-        );
     }
 
     unsafe extern "RustQt" {
@@ -193,7 +118,6 @@ pub struct AppControllerRust {
 
 impl Default for AppControllerRust {
     fn default() -> Self {
-        let _ = TRAY_EVENTS.get_or_init(unbounded::<u8>);
         Self {
             service: service::spawn(),
             state_json: cxx_qt_lib::QString::from(&UiState::default().to_json()),
@@ -216,56 +140,30 @@ impl qobject::AppController {
         if self.as_ref().rust().tray.is_some() {
             return;
         }
-        let tray = qobject::tray_create();
-        unsafe {
-            qobject::tray_set_callbacks(
-                tray,
-                tray_activated_cb as *const () as usize,
-                tray_sync_now_cb as *const () as usize,
-                tray_open_folder_cb as *const () as usize,
-                tray_show_window_cb as *const () as usize,
-                tray_quit_cb as *const () as usize,
-            );
-            qobject::tray_set_tooltip(tray, &cxx_qt_lib::QString::from("Proton Drive"));
-            qobject::tray_show(tray);
-        }
-        self.as_mut().rust_mut().tray = Some(TrayHandle(tray));
+        self.as_mut().rust_mut().tray = Some(tray::spawn());
     }
 
     /// Mirror the sync state onto the tray icon + tooltip; notify on
     /// transitions.
     fn update_tray(self: &mut Pin<&mut Self>, state: &UiState) {
         // Compute what the tray should show (immutable pass).
-        let (tray_ptr, new_status, tooltip, error_detail) = {
+        let (tray, new_status, tooltip, error_detail) = {
             let this = self.as_ref();
             let rust = this.rust();
-            let Some(tray) = rust.tray.as_ref() else {
+            let Some(tray) = rust.tray.clone() else {
                 return;
             };
-            let sync = state.sync.as_ref();
             // Pure scan passes return None: they have not changed anything
             // yet, so the tray stays as it is instead of flashing
             // "synchronizing" every idle poll cycle.
             let Some(status) = crate::uistate::tray_status(state) else {
                 return;
             };
-
-            let mut tooltip = String::from("Proton Drive");
-            if let Some(s) = sync {
-                if let (Some(local), Some(remote)) = (&s.local_root, &s.remote_root) {
-                    tooltip = format!("Proton Drive\n{local} ⇄ {remote}");
-                }
-                if let Some(detail) = &s.last_result {
-                    tooltip = format!("{tooltip}\n{detail}");
-                }
-            } else {
-                tooltip.push_str("\nnot signed in");
-            }
             (
-                tray.0,
+                tray,
                 status.to_owned(),
-                tooltip,
-                sync.and_then(|s| s.last_result.clone()),
+                tray::tooltip(state),
+                state.sync.as_ref().and_then(|s| s.last_result.clone()),
             )
         };
 
@@ -280,36 +178,30 @@ impl qobject::AppController {
                 false
             }
         };
-        unsafe {
-            if changed {
-                qobject::tray_set_status(tray_ptr, &cxx_qt_lib::QString::from(&new_status));
-                if new_status == "error" {
-                    if let Some(detail) = error_detail {
-                        qobject::tray_show_message(
-                            tray_ptr,
-                            &cxx_qt_lib::QString::from("Proton Drive sync error"),
-                            &cxx_qt_lib::QString::from(&detail),
-                        );
-                    }
-                }
+        let dark =
+            matches!(new_status.as_str(), "offline" | "paused").then(tray::portal::read_dark);
+        tray.update(
+            changed.then_some(new_status.as_str()),
+            tooltip,
+            dark.unwrap_or(false),
+        );
+        if changed && new_status == "error" {
+            if let Some(detail) = error_detail {
+                tray.notify_error(&detail);
             }
-            qobject::tray_set_tooltip(tray_ptr, &cxx_qt_lib::QString::from(&tooltip));
         }
     }
 
     fn drain_tray_events(self: &mut Pin<&mut Self>) {
-        let Some((_, rx)) = TRAY_EVENTS.get() else {
-            return;
-        };
-        for code in rx.try_iter() {
-            match code {
-                EV_ACTIVATED | EV_SHOW_WINDOW => {
+        for ev in tray::drain_events() {
+            match ev {
+                TrayEvent::Activated | TrayEvent::ShowWindow => {
                     self.as_mut().show_window_requested();
                 }
-                EV_SYNC_NOW => {
+                TrayEvent::SyncNow => {
                     self.as_mut().rust_mut().service.send(Command::SyncNow);
                 }
-                EV_OPEN_FOLDER => {
+                TrayEvent::OpenFolder => {
                     if let Some(root) = self
                         .as_ref()
                         .rust()
@@ -321,10 +213,9 @@ impl qobject::AppController {
                         crate::opener::open_path(std::path::Path::new(&root));
                     }
                 }
-                EV_QUIT => {
+                TrayEvent::Quit => {
                     self.as_mut().quit_requested();
                 }
-                _ => {}
             }
         }
     }

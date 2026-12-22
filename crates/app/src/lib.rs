@@ -9,5 +9,6 @@ pub mod cxxqt_object;
 pub mod opener;
 pub mod service;
 pub mod settings;
+pub mod tray;
 pub mod uistate;
 pub mod watch;

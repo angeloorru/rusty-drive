@@ -44,10 +44,10 @@ pub struct SyncState {
     pub autostart: bool,
 }
 
-/// Tray status name for the C++ icon loader: "inactive" | "active" |
-/// "synchronized" | "synchronizing" | "warning" | "offline" | "error".
-/// `None` means "leave the tray as it is" (a pure scan pass that has not
-/// changed anything yet).
+/// Tray status name; `crate::tray::icons` maps it to the embedded tray
+/// icon: "inactive" | "active" | "synchronized" | "synchronizing" |
+/// "warning" | "offline" | "error". `None` means "leave the tray as it
+/// is" (a pure scan pass that has not changed anything yet).
 pub fn tray_status(state: &UiState) -> Option<&'static str> {
     let Some(s) = state.sync.as_ref() else {
         // No sync state: active while sign-in is in progress, inactive

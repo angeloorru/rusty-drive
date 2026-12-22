@@ -20,10 +20,10 @@ tracing-subscriber.workspace = true
 crossbeam-channel.workspace = true
 notify.workspace = true
 fs4.workspace = true
-
+zbus.workspace = true
+ksni.workspace = true
 [build-dependencies]
 cxx-qt-build.workspace = true
-qt-build-utils.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

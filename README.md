@@ -47,6 +47,9 @@ cargo build --release -p proton-drive-gui
 # binary at target/release/proton-drive-gui
 ```
 
+The app runs without a session DBus, but the tray icon needs a running
+DBus session bus and an SNI-capable panel to be visible.
+
 Run `proton-drive auth login` once (browser-based) or sign in from the
 app's login screen.
 
@@ -141,32 +144,41 @@ Proton AG.
   a pure three-way reconciliation planner (baseline vs local vs remote),
   SQLite baseline store, and an executor with atomic applies
 - `crates/app`: Qt GUI: login/setup/status views, the background service
-  actor, and the tray indicator (a small C++ bridge for
-  `QSystemTrayIcon`/`QApplication`, since cxx-qt-lib has no widget support)
+  actor, and the tray indicator (a pure Rust StatusNotifierItem service
+  over DBus: `ksni` for the tray icon and menu, freedesktop notifications
+  for errors, and the settings portal for dark-panel icons)
 
 See `docs/cli-surface.md` for the probed behavior of the official CLI.
 
 ## FAQ
 
-### Why is there C++ in this Rust project?
+### Why does a Rust project use Qt (and is there C++ in the repo)?
 
 The GUI is built on Qt 6 through
 [cxx-qt](https://github.com/kdab/cxx-qt), which bridges Rust to Qt's C++
 object system: the `#[qobject]` types in `crates/app/src/cxxqt_object.rs`
 are compiled into C++ QObject subclasses by the build system. That
-generated C++ lives only in `target/` and is never committed.
+generated C++ lives only in `target/` and is never committed. There is no
+hand-written C++ anywhere in the repository.
 
-The one hand-written C++ file pair, `crates/app/cpp/qt_wrap.{h,cpp}`
-(about 250 lines), exists because cxx-qt-lib 0.10 does not wrap the
-QtWidgets module: the tray indicator needs `QApplication` and
-`QSystemTrayIcon`, which have no Rust bindings at this version. The bridge
-is deliberately plain C++ (no Q_OBJECT, no moc, lambda connections only)
-and is called from Rust through the same `extern "C++"` block that cxx-qt
-itself uses. All application logic remains in Rust.
+The tray indicator is pure Rust: it speaks the StatusNotifierItem
+protocol over DBus directly (`ksni`, which shares the project's zbus
+dependency). Left click activates the window, right click serves a DBus
+menu (Show window / Open synced folder / Sync now / Quit), the icon set
+is decoded in Rust from the bundled `.ico` files (the dark variants for
+Offline and Paused follow the freedesktop color-scheme portal, with a
+kdeglobals fallback), and sync errors raise a standard freedesktop
+notification.
 
-Alternatives (upgrading cxx-qt, a pure Rust tray library, or a pure Rust
-GUI) were considered; each trades away the single Qt event loop or
-requires a rewrite for no functional gain.
+Two consequences to know:
+
+- **The tray needs an SNI host**: KDE Plasma panels provide one natively,
+  XFCE and Cinnamon do too; stock GNOME has no tray at all (install the
+  AppIndicator extension, which is an SNI host). Legacy XEmbed-only
+  panels are not supported. The window itself works anywhere Qt runs.
+- **The window icon** (taskbar/task-switcher logo) is not set by the app:
+  on Wayland it comes from the `.desktop` launcher file, which the
+  packaging step will install with its `Icon=` key.
 
 # Proton Drive CLI:
 

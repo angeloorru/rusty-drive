@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use cxx_qt_lib::{QQmlApplicationEngine, QUrl};
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
-use proton_drive_gui::cxxqt_object::qobject::{self as qapp, QObject};
+use proton_drive_gui::cxxqt_object::qobject::QObject;
 
 fn main() {
     tracing_subscriber::fmt()
@@ -52,9 +52,15 @@ fn main() {
         }
     };
 
-    let app = qapp::qapp_new();
-    // The window hides to the tray instead of quitting.
-    qapp::qapp_set_quit_on_last_window_closed(false);
+    let mut app = QGuiApplication::new();
+    // Explicit names so Qt's state/config machinery uses sane paths
+    // (otherwise artifacts like "<app>staterc" appear with default names).
+    app.pin_mut()
+        .set_organization_name(&QString::from("rustproton"));
+    app.pin_mut()
+        .set_application_name(&QString::from("proton-drive-gui"));
+    // Close-to-tray: Main.qml vetoes window closes and hides instead, so
+    // the default quit-on-last-window-closed never fires.
     let mut engine = QQmlApplicationEngine::new();
 
     if smoke_test {
@@ -96,8 +102,7 @@ fn main() {
         // async module loading finish.
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && !failed.load(Ordering::SeqCst) {
-            // SAFETY: the app pointer is valid for the whole process.
-            unsafe { qapp::qapp_process_events(app) };
+            app.process_events();
             if created.load(Ordering::SeqCst) {
                 break;
             }
@@ -123,8 +128,7 @@ fn main() {
             "qrc:/qt/qml/org/rustproton/drivegui/qml/Main.qml",
         ));
     }
-    // SAFETY: the app pointer is valid for the whole process.
-    unsafe { qapp::qapp_exec(app) };
+    app.pin_mut().exec();
 }
 
 /// Take an exclusive advisory lock in the runtime directory; `None` if
