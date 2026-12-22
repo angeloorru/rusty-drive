@@ -338,7 +338,7 @@ async fn failing_transfer_summaries_are_errors() {
         }])
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("upload failed"), "{err}");
+    assert!(err.to_string().contains("Upload failed"), "{err}");
 
     // Seed a remote file, then fail its download summary.
     cli.fail_transfer_summaries(false).await;
@@ -354,5 +354,5 @@ async fn failing_transfer_summaries_are_errors() {
         }])
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("download failed"), "{err}");
+    assert!(err.to_string().contains("Download failed"), "{err}");
 }

@@ -9,7 +9,7 @@ pub enum Error {
     #[error("Proton Drive CLI not found ({0})")]
     CliNotFound(String),
 
-    #[error("failed to launch CLI: {0}")]
+    #[error("Failed to launch the CLI: {0}")]
     Launch(#[from] std::io::Error),
 
     #[error("CLI exited with code {code:?} ({kind}): {stderr}")]
@@ -28,16 +28,16 @@ pub enum Error {
     #[error("CLI output exceeded the {0}-byte cap")]
     OutputOverflow(usize),
 
-    #[error("operation timed out")]
+    #[error("Operation timed out")]
     Timeout,
 
-    #[error("operation cancelled")]
+    #[error("Operation cancelled")]
     Cancelled,
 
-    #[error("invalid remote path: {0}")]
+    #[error("Invalid remote path: {0}")]
     InvalidPath(String),
 
-    #[error("invalid name: {0}")]
+    #[error("Invalid name: {0}")]
     InvalidName(String),
 
     #[error("{0}")]
@@ -250,6 +250,6 @@ mod tests {
             stderr: "boom".into(),
         };
         assert!(e.to_string().contains("boom"), "{}", e);
-        assert_eq!(Error::Timeout.to_string(), "operation timed out");
+        assert_eq!(Error::Timeout.to_string(), "Operation timed out");
     }
 }

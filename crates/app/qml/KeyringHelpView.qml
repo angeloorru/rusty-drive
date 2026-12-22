@@ -23,7 +23,7 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             color: "#555"
-            text: qsTr("The Proton Drive CLI stores your session in the system keyring (Secret Service). No provider was found on this session, so sign-in would fail.\n\nEnable one of:\n• GNOME Keyring: install gnome-keyring and make sure it is unlocked (usually unlocked automatically at login via PAM)\n• KWallet: install kwallet and kwallet-pam\n\nThen press Retry.")
+            text: qsTr("The Proton Drive CLI stores your session in the system keyring (Secret Service). No provider was found on this session, so signing in would fail.\n\nPlease enable one of the following:\n• GNOME Keyring: install gnome-keyring and make sure it is unlocked (usually unlocked automatically at login via PAM)\n• KWallet: install kwallet and kwallet-pam\n\nThen press Retry.")
         }
 
         Button {

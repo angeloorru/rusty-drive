@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use proton_drive_core::{
     DownloadFileStrategy, DownloadFolderStrategy, DownloadOpts, DriveCli, RemotePath,
-    UploadFileStrategy, UploadFolderStrategy, UploadOpts,
+    TransferSummary, UploadFileStrategy, UploadFolderStrategy, UploadOpts,
 };
 use tracing::debug;
 
@@ -57,6 +57,26 @@ pub fn copy_tree(from: &Path, to: &Path) -> crate::Result<()> {
         std::fs::copy(from, to)?;
     }
     Ok(())
+}
+
+fn transfer_failure_message(action: &str, summary: &TransferSummary) -> crate::Error {
+    let names: Vec<&str> = summary
+        .failures
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let detail = match names.len() {
+        0 => format!("{action} failed for {} item(s)", summary.failed_items),
+        1 => format!("{action} failed for '{}'", names[0]),
+        n => format!("{action} failed for '{}' and {} more", names[0], n - 1),
+    }
+    .replacen(
+        action,
+        &format!("{}{}", action[..1].to_uppercase(), &action[1..]),
+        1,
+    );
+    crate::Error::Other(detail)
 }
 
 impl<C: DriveCli> Executor<'_, C> {
@@ -173,10 +193,7 @@ impl<C: DriveCli> Executor<'_, C> {
             )
             .await?;
         if !summary.ok() {
-            return Err(crate::Error::Other(format!(
-                "upload failed: {:?}",
-                summary.failures
-            )));
+            return Err(transfer_failure_message("upload", &summary));
         }
         Ok(())
     }
@@ -200,10 +217,7 @@ impl<C: DriveCli> Executor<'_, C> {
             )
             .await?;
         if !summary.ok() {
-            return Err(crate::Error::Other(format!(
-                "download failed: {:?}",
-                summary.failures
-            )));
+            return Err(transfer_failure_message("download", &summary));
         }
         // Move each staged file into place (download lands them as
         // staging/<name>).
@@ -252,10 +266,7 @@ impl<C: DriveCli> Executor<'_, C> {
                     )
                     .await?;
                 if !summary.ok() {
-                    return Err(crate::Error::Other(format!(
-                        "upload failed: {:?}",
-                        summary.failures
-                    )));
+                    return Err(transfer_failure_message("upload", &summary));
                 }
             }
             Op::DownloadFile { rel } | Op::DownloadAs { from: rel, .. } => {
@@ -277,10 +288,7 @@ impl<C: DriveCli> Executor<'_, C> {
                     )
                     .await?;
                 if !summary.ok() {
-                    return Err(crate::Error::Other(format!(
-                        "download failed: {:?}",
-                        summary.failures
-                    )));
+                    return Err(transfer_failure_message("download", &summary));
                 }
                 // The download lands as staging/<remote-name>.
                 let staged = staging.join(rel.last().map(String::as_str).unwrap_or("download"));
@@ -304,7 +312,7 @@ impl<C: DriveCli> Executor<'_, C> {
                     match found {
                         Some(f) => move_into_place(&f, &target)?,
                         None => {
-                            return Err(crate::Error::Other("download produced no files".into()));
+                            return Err(crate::Error::Other("Download produced no files".into()));
                         }
                     }
                 }

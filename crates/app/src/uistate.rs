@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Detail sent while a pass is scanning (nothing applied yet).
-pub const SCANNING_DETAIL: &str = "scanning…";
+pub const SCANNING_DETAIL: &str = "Scanning…";
 /// Detail sent when a pass starts because of a local change (a watcher
 /// hint or manual "Sync now"): unlike a pure poll scan, this one shows the
 /// synchronizing icon right away.
-pub const SYNCING_DETAIL: &str = "syncing…";
+pub const SYNCING_DETAIL: &str = "Syncing…";
 /// Detail sent when a pass settled with nothing to do.
-pub const UP_TO_DATE_DETAIL: &str = "up to date";
+pub const UP_TO_DATE_DETAIL: &str = "Up to date";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

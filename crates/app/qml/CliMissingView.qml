@@ -26,7 +26,7 @@ Item {
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             color: "#555"
-            text: qsTr("This app is a graphical interface for the official Proton Drive CLI. Install the CLI first, then retry, or point the app at an already installed binary.")
+            text: qsTr("This app is a graphical interface for the official Proton Drive CLI. Please install the CLI first and try again, or point the app at an already installed binary.")
         }
 
         Row {

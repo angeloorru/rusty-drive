@@ -180,7 +180,7 @@ pub fn tooltip(state: &UiState) -> String {
             tooltip = format!("{tooltip}\n{detail}");
         }
     } else {
-        tooltip.push_str("\nnot signed in");
+        tooltip.push_str("\nNot signed in");
     }
     tooltip
 }
@@ -262,10 +262,10 @@ mod tests {
 
     #[test]
     fn tooltip_includes_pair_and_last_result() {
-        let state = ui(Some(sync_state("running", Some("applied 2 operations"))));
+        let state = ui(Some(sync_state("running", Some("Applied 2 operations"))));
         assert_eq!(
             tooltip(&state),
-            "Proton Drive\n/home/test/Drive ⇄ /my-files\napplied 2 operations"
+            "Proton Drive\n/home/test/Drive ⇄ /my-files\nApplied 2 operations"
         );
     }
 
@@ -280,13 +280,13 @@ mod tests {
 
     #[test]
     fn tooltip_without_sync_says_not_signed_in() {
-        assert_eq!(tooltip(&ui(None)), "Proton Drive\nnot signed in");
+        assert_eq!(tooltip(&ui(None)), "Proton Drive\nNot signed in");
     }
 
     #[test]
     fn tooltip_splits_into_title_and_description() {
         let mut tray = state();
-        tray.tooltip = tooltip(&ui(Some(sync_state("running", Some("up to date")))));
+        tray.tooltip = tooltip(&ui(Some(sync_state("running", Some("Up to date")))));
         let tip = tray.tool_tip();
         assert_eq!(tip.title, "Proton Drive");
         assert!(tip.description.starts_with("/home/test/Drive ⇄ /my-files"));

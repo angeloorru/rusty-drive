@@ -393,11 +393,11 @@ impl Service {
             None => PathBuf::from(local),
         };
         if let Err(e) = std::fs::create_dir_all(&local_path) {
-            self.set_error(format!("cannot use local folder: {e}"));
+            self.set_error(format!("Cannot use local folder: {e}"));
             return;
         }
         let Ok(remote_path) = RemotePath::parse(remote) else {
-            self.set_error(format!("invalid remote folder: {remote}"));
+            self.set_error(format!("Invalid remote folder: {remote}"));
             return;
         };
         let Some(cli) = self.cli.clone() else {
@@ -641,7 +641,7 @@ fn pass_outcome(result: proton_drive_sync::Result<Outcome>) -> (Duration, SyncUp
             ACTIVE_INTERVAL,
             SyncUpdate {
                 status: "warning".into(),
-                detail: Some("last remote scan incomplete, retrying".into()),
+                detail: Some("Last remote scan incomplete, retrying".into()),
                 settled: false,
             },
         ),
@@ -675,7 +675,7 @@ fn pass_outcome(result: proton_drive_sync::Result<Outcome>) -> (Duration, SyncUp
             IDLE_INTERVAL,
             SyncUpdate {
                 status: "running".into(),
-                detail: Some(format!("applied {ops} operations")),
+                detail: Some(format!("Applied {ops} operations")),
                 settled: true,
             },
         ),
@@ -687,7 +687,7 @@ fn pass_outcome(result: proton_drive_sync::Result<Outcome>) -> (Duration, SyncUp
             SETTLE_INTERVAL,
             SyncUpdate {
                 status: "running".into(),
-                detail: Some(format!("applied {ops} operations")),
+                detail: Some(format!("Applied {ops} operations")),
                 settled: false,
             },
         ),
@@ -695,7 +695,7 @@ fn pass_outcome(result: proton_drive_sync::Result<Outcome>) -> (Duration, SyncUp
             OFFLINE_INTERVAL,
             SyncUpdate {
                 status: "offline".into(),
-                detail: Some("offline, will retry automatically".into()),
+                detail: Some("Offline, will retry automatically".into()),
                 settled: false,
             },
         ),
@@ -737,7 +737,7 @@ async fn sync_loop(
     if let Err(e) = std::fs::create_dir_all(&pdir) {
         let _ = updates.send(SyncUpdate {
             status: "error".into(),
-            detail: Some(format!("cannot create state dir: {e}")),
+            detail: Some(format!("Cannot create state directory: {e}")),
             settled: false,
         });
         return;
@@ -760,7 +760,7 @@ async fn sync_loop(
         Err(e) => {
             let _ = updates.send(SyncUpdate {
                 status: "error".into(),
-                detail: Some(format!("cannot open state db: {e}")),
+                detail: Some(format!("Cannot open state database: {e}")),
                 settled: false,
             });
             return;
@@ -788,7 +788,7 @@ async fn sync_loop(
         while let Ok(n) = prog_rx.recv() {
             let _ = updates2.send(SyncUpdate {
                 status: "syncing".into(),
-                detail: Some(format!("applying… {n} operations so far")),
+                detail: Some(format!("Applying… {n} operations so far")),
                 settled: false,
             });
         }
@@ -1126,7 +1126,7 @@ mod tests {
             local_writes: false,
         }));
         assert_eq!(update.status, "running");
-        assert_eq!(update.detail.as_deref(), Some("applied 2 operations"));
+        assert_eq!(update.detail.as_deref(), Some("Applied 2 operations"));
         assert!(update.settled, "verified batch reports settled");
         assert_eq!(delay, IDLE_INTERVAL, "no confirm pass needed");
 

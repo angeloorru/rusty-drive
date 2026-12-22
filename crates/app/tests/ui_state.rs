@@ -73,11 +73,11 @@ fn tray_status_maps_sync_state() {
         "sign-in in progress shows the active icon"
     );
     assert_eq!(
-        tray_status(&state_with("running", Some("up to date"))),
+        tray_status(&state_with("running", Some("Up to date"))),
         Some("synchronized")
     );
     assert_eq!(
-        tray_status(&state_with("running", Some("applied 3 operations"))),
+        tray_status(&state_with("running", Some("Applied 3 operations"))),
         Some("synchronizing")
     );
     let settled = |status: &str, detail: Option<&str>| UiState {
@@ -90,38 +90,38 @@ fn tray_status_maps_sync_state() {
         ..Default::default()
     };
     assert_eq!(
-        tray_status(&settled("running", Some("applied 3 operations"))),
+        tray_status(&settled("running", Some("Applied 3 operations"))),
         Some("synchronized"),
         "a verified settled batch shows synchronized even with the applied detail"
     );
     assert_eq!(
         tray_status(&state_with(
             "syncing",
-            Some("applying… 2 operations so far")
+            Some("Applying… 2 operations so far")
         )),
         Some("synchronizing")
     );
     assert_eq!(
-        tray_status(&state_with("syncing", Some("scanning…"))),
+        tray_status(&state_with("syncing", Some("Scanning…"))),
         None,
         "a pure scan leaves the tray untouched"
     );
     assert_eq!(
-        tray_status(&state_with("syncing", Some("syncing…"))),
+        tray_status(&state_with("syncing", Some("Syncing…"))),
         Some("synchronizing"),
         "a local-change pass shows the synchronizing icon immediately"
     );
     assert_eq!(
         tray_status(&state_with(
             "offline",
-            Some("offline, will retry automatically")
+            Some("Offline, will retry automatically")
         )),
         Some("offline")
     );
     assert_eq!(
         tray_status(&state_with(
             "warning",
-            Some("last remote scan incomplete, retrying")
+            Some("Last remote scan incomplete, retrying")
         )),
         Some("warning")
     );

@@ -86,7 +86,7 @@ impl LoginAttempt {
                 match lines.next_line().await {
                     Ok(Some(line)) => line,
                     Ok(None) => return Ok(None),
-                    Err(e) => return Err(Error::Other(format!("reading login output: {e}"))),
+                    Err(e) => return Err(Error::Other(format!("Reading login output: {e}"))),
                 }
             };
             if let Some(url) = extract_sign_in_url(&line) {

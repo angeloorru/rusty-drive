@@ -42,7 +42,7 @@ Item {
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
                 color: "#555"
-                text: qsTr("Pick a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to Proton Drive; changes from your other devices appear in it too.")
+                text: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to Proton Drive, and changes from your other devices appear in it too.")
             }
             Row {
                 spacing: 8

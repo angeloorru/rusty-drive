@@ -64,7 +64,7 @@ Item {
 
         Text {
             visible: root.ui.cli_freshness === "outdated"
-            text: qsTr("The Proton Drive CLI %1 is older than the tested version %2. Update it from the download page, or sign-in may fail.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+            text: qsTr("The Proton Drive CLI %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
             color: "#b00020"
             width: parent.width
             wrapMode: Text.WordWrap
@@ -73,7 +73,7 @@ Item {
 
         Text {
             visible: !!root.ui.cli_version && root.ui.cli_untested && root.ui.cli_freshness !== "outdated"
-            text: qsTr("Warning: untested CLI version %1 (this app was tested with %2); some features may not work.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+            text: qsTr("Warning: the installed CLI version %1 is newer than the tested version %2, so some features may not work as expected.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
             color: "#8a6d00"
             width: parent.width
             wrapMode: Text.WordWrap
