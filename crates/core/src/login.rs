@@ -13,7 +13,7 @@ use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 
 use crate::argv;
 use crate::errors::{CliErrorKind, Error, Result, classify};
-use crate::subprocess::{CliEnv, kill_process_group};
+use crate::subprocess::{CliEnv, SpawnMode, kill_process_group};
 
 pub struct LoginAttempt {
     child: Option<Child>,
@@ -25,20 +25,26 @@ pub struct LoginAttempt {
 }
 
 impl LoginAttempt {
-    pub(crate) async fn spawn(binary: &Path, env: &CliEnv, stderr_cap: usize) -> Result<Self> {
-        let mut cmd = Command::new(binary);
-        cmd.args(argv::auth_login())
+    pub(crate) async fn spawn(
+        binary: &Path,
+        env: &CliEnv,
+        mode: SpawnMode,
+        stderr_cap: usize,
+    ) -> Result<Self> {
+        // Same command-line construction as SubprocessCli::run so the two
+        // spawn paths cannot drift (FlatpakHost forwards env via
+        // flatpak-spawn --env flags and keeps the host environment).
+        let (program, args) =
+            crate::subprocess::command_line(mode, binary, &argv::auth_login(), env);
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(store) = &env.credentials_store {
-            cmd.env("PROTON_DRIVE_CREDENTIALS_STORE", store);
-        }
-        if let Some(dir) = &env.cache_dir {
-            cmd.env("PROTON_DRIVE_CACHE_DIR", dir);
-        }
-        for (key, value) in &env.extra_env {
-            cmd.env(key, value);
+        if mode == SpawnMode::Direct {
+            for (key, value) in crate::subprocess::env_pairs(env) {
+                cmd.env(key, value);
+            }
         }
         #[cfg(unix)]
         {
@@ -237,5 +243,15 @@ mod tests {
             extract_sign_in_url(r#"{"url":"http://insecure.example.com"}"#),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn fake_attempt_behaves_completed() {
+        let mut attempt = LoginAttempt::fake();
+        assert!(!attempt.is_running());
+        assert_eq!(attempt.wait_for_sign_in_url().await.unwrap(), None);
+        attempt.cancel(); // no-op, must not panic
+        let exit = attempt.wait_exit().await.unwrap();
+        assert!(exit.success);
     }
 }

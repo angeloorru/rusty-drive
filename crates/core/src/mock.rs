@@ -48,6 +48,7 @@ struct Config {
 pub struct InMemoryCli {
     fs: Arc<Mutex<Fs>>,
     cfg: Arc<StdMutex<Config>>,
+    fail_transfers: Arc<tokio::sync::RwLock<bool>>,
 }
 
 impl Default for InMemoryCli {
@@ -93,10 +94,17 @@ impl InMemoryCli {
                 latency: None,
                 clock_ms: 1,
             })),
+            fail_transfers: Arc::new(tokio::sync::RwLock::new(false)),
         }
     }
 
     // ---- Scripting API (tests / offline dev) ----
+
+    /// Force upload/download summaries to report failures (ok() == false)
+    /// without making the whole call fail. Test hook.
+    pub async fn fail_transfer_summaries(&self, value: bool) {
+        *self.fail_transfers.write().await = value;
+    }
 
     pub async fn set_authenticated(&self, value: bool) {
         self.cfg.lock().unwrap().authenticated = value;
@@ -679,6 +687,9 @@ impl DriveCli for InMemoryCli {
         summary.transferred_bytes = counters.1;
         summary.skipped_items = counters.2;
         summary.failed_items = counters.3;
+        if *self.fail_transfers.read().await {
+            summary.failed_items = summary.failed_items.max(1);
+        }
         Ok(summary)
     }
 
@@ -702,6 +713,9 @@ impl DriveCli for InMemoryCli {
         summary.transferred_bytes = counters.1;
         summary.skipped_items = counters.2;
         summary.failed_items = counters.3;
+        if *self.fail_transfers.read().await {
+            summary.failed_items = summary.failed_items.max(1);
+        }
         Ok(summary)
     }
 

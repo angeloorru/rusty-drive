@@ -229,18 +229,39 @@ impl Service {
             Ok(version) => {
                 let surf = surface::Surface::from_cli_version(&version);
                 debug!(cli = %version.cli, sdk = %version.sdk, "CLI version");
+                let fresh =
+                    crate::version::freshness(&surf.version, crate::version::CLI_TESTED_VERSION);
                 let mut state = UiState {
                     cli_version: Some(version.cli),
                     cli_untested: !surf.known,
+                    cli_tested: Some(crate::version::CLI_TESTED_VERSION.to_owned()),
+                    cli_freshness: fresh,
                     ..Default::default()
                 };
                 if state.cli_untested {
                     warn!("untested CLI version, proceeding with probed surface assumptions");
                 }
+                match fresh {
+                    Some(crate::version::CliFreshness::Outdated) => warn!(
+                        installed = %surf.version,
+                        tested = crate::version::CLI_TESTED_VERSION,
+                        "installed CLI is older than the tested version"
+                    ),
+                    Some(crate::version::CliFreshness::Newer) => info!(
+                        installed = %surf.version,
+                        tested = crate::version::CLI_TESTED_VERSION,
+                        "installed CLI is newer than the tested version"
+                    ),
+                    _ => {}
+                }
 
                 // Keyring probe only matters when the CLI uses the OS secret
-                // store (no credential-store override in the environment).
-                if std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_none() {
+                // store (no credential-store override in the environment),
+                // and never inside Flatpak (the host CLI owns the keyring).
+                if keyring_probe_needed(
+                    proton_drive_core::locate::in_flatpak(),
+                    std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_some(),
+                ) {
                     match keyring::probe_secret_service().await {
                         keyring::KeyringStatus::Available => {}
                         keyring::KeyringStatus::Unavailable => {
@@ -359,12 +380,7 @@ impl Service {
         }
         self.stop_sync_loop();
         self.sync = SyncState::default();
-        self.publish(UiState {
-            screen: Screen::Login,
-            cli_version: self.state.cli_version.clone(),
-            cli_untested: self.state.cli_untested,
-            ..Default::default()
-        });
+        self.publish(login_reset_state(&self.state));
     }
 
     // ---- sync engine lifecycle ----
@@ -558,6 +574,27 @@ fn autostart_entry_exists() -> bool {
         })
         .join("autostart");
     dir.join("proton-drive-gui.desktop").exists()
+}
+
+/// The state published after logout: back to the login screen, keeping
+/// the CLI probe fields (version, untested flag, freshness), which are
+/// about the binary, not the session.
+fn login_reset_state(current: &UiState) -> UiState {
+    UiState {
+        screen: Screen::Login,
+        cli_version: current.cli_version.clone(),
+        cli_untested: current.cli_untested,
+        cli_tested: current.cli_tested.clone(),
+        cli_freshness: current.cli_freshness,
+        ..Default::default()
+    }
+}
+
+/// Whether the Secret Service keyring probe should run. Inside Flatpak
+/// the host CLI owns the keyring, so probing the sandbox bus would
+/// wrongly report it missing.
+fn keyring_probe_needed(in_flatpak: bool, cred_store_set: bool) -> bool {
+    !in_flatpak && !cred_store_set
 }
 
 /// Adaptive polling delays.
@@ -1128,6 +1165,512 @@ mod tests {
             update.detail.as_deref(),
             Some(crate::uistate::SCANNING_DETAIL),
             "a poll scan stays invisible until it applies something"
+        );
+    }
+
+    // ---- Env-driven service tests (mock CLI, process-global env) ----
+
+    use std::path::Path;
+
+    /// Path to the argv-aware mock CLI (see crates/core/tests/fixtures/cli).
+    fn mock_cli() -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/cli/mock-cli.sh")
+            .display()
+            .to_string()
+    }
+
+    /// Serializes env-mutating tests (env is process-global, and the test
+    /// runtime is single-threaded: never hold a std Mutex across await).
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Sets env vars for the test duration, restoring them on drop.
+    struct TestEnv {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestEnv {
+        fn new() -> Self {
+            Self { saved: Vec::new() }
+        }
+
+        fn set(&mut self, key: &'static str, value: Option<&Path>) {
+            // SAFETY: single-threaded test runtime, serialized by ENV_LOCK.
+            let old = std::env::var_os(key);
+            match value {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+            self.saved.push((key, old));
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            for (key, old) in self.saved.drain(..).rev() {
+                // SAFETY: single-threaded test runtime, serialized by ENV_LOCK.
+                match old {
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    None => unsafe { std::env::remove_var(key) },
+                }
+            }
+        }
+    }
+
+    /// Base env pointing at the mock CLI with the keyring probe skipped
+    /// (the probe needs a Secret Service provider, which tests do not
+    /// guarantee). Pair state goes into the temp dir.
+    fn base_env(temp: &tempfile::TempDir) -> TestEnv {
+        let mut env = TestEnv::new();
+        env.set("XDG_CONFIG_HOME", Some(temp.path()));
+        env.set("XDG_STATE_HOME", Some(temp.path()));
+        env.set("PDW_CLI_PATH", Some(Path::new(&mock_cli())));
+        env.set("PDW_MOCK_SCENARIO", Some(Path::new("drive")));
+        env.set("PROTON_DRIVE_CREDENTIALS_STORE", Some(Path::new("pass")));
+        env
+    }
+
+    /// Fresh service with the given env already applied, plus the event
+    /// receiver for asserting published states.
+    fn service(env: &TestEnv) -> (Service, Receiver<Event>) {
+        let _ = env;
+        let (evt_tx, evt_rx) = unbounded::<Event>();
+        let (upd_tx, _upd_rx) = unbounded::<SyncUpdate>();
+        (Service::new(evt_tx, upd_tx), evt_rx)
+    }
+
+    fn last_state(evt_rx: &Receiver<Event>) -> UiState {
+        let mut last = None;
+        for ev in evt_rx.try_iter() {
+            let Event::StateChanged(s) = ev;
+            last = Some(s);
+        }
+        last.expect("state published")
+    }
+
+    #[tokio::test]
+    async fn initialize_reaches_drive_with_mock_cli() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let env = base_env(&temp);
+        // A configured pair: initialize() starts the sync loop on success.
+        crate::settings::save(&Settings {
+            cli_path: None,
+            local_root: Some(temp.path().join("root").display().to_string()),
+            remote_root: Some("/my-files".into()),
+            conflict_policy: None,
+        })
+        .unwrap();
+        std::fs::create_dir_all(temp.path().join("root")).unwrap();
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+        service.stop_sync_loop();
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Drive);
+        assert!(!state.cli_untested);
+        assert_eq!(
+            state.cli_freshness,
+            Some(crate::version::CliFreshness::Current)
+        );
+        assert_eq!(
+            state.cli_tested.as_deref(),
+            Some(crate::version::CLI_TESTED_VERSION)
+        );
+        assert_eq!(
+            state.sync.as_ref().map(|s| s.status.as_str()),
+            Some("running")
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_reports_outdated_cli() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_VERSION", Some(Path::new("0.8.0")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Drive);
+        assert!(state.cli_untested, "0.8.x was never probed");
+        assert_eq!(
+            state.cli_freshness,
+            Some(crate::version::CliFreshness::Outdated)
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_reports_newer_untested_cli() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_VERSION", Some(Path::new("0.10.0")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Drive);
+        assert!(state.cli_untested, "0.10.x is outside the probed range");
+        assert_eq!(
+            state.cli_freshness,
+            Some(crate::version::CliFreshness::Newer)
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_reaches_login_when_unauthenticated() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Login);
+    }
+
+    #[tokio::test]
+    async fn initialize_reports_cli_missing() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        // No CLI anywhere: no explicit path, no PDW_CLI_PATH, empty PATH,
+        // empty HOME (no well-known ~/.local/bin).
+        env.set("PDW_CLI_PATH", None);
+        env.set("HOME", Some(temp.path()));
+        env.set("PATH", Some(temp.path()));
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::CliMissing);
+    }
+
+    #[tokio::test]
+    async fn begin_login_and_login_task_reach_drive() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let env = base_env(&temp);
+
+        let (mut service, evt_rx) = service(&env);
+        service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+        service.begin_login().await;
+        assert!(service.state.busy);
+        assert!(service.login_attempt.lock().await.is_some());
+
+        // The spawned login_task streams the URL, polls liveness (mock is
+        // authenticated), and publishes Drive. Accumulate events across
+        // iterations: quiet intervals publish nothing. The deadline is
+        // generous: the lib test binary runs many tests concurrently.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut last: Option<UiState> = None;
+        loop {
+            for ev in evt_rx.try_iter() {
+                let Event::StateChanged(s) = ev;
+                last = Some(s);
+            }
+            if last.as_ref().is_some_and(|s| s.screen == Screen::Drive) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "login never completed: {last:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_login_clears_busy() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        // Liveness keeps failing, so cancel is the only way out; killing
+        // the attempt makes the login task observe the child exit.
+        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+        service.begin_login().await;
+        service.cancel_login().await;
+        assert!(!service.state.busy);
+        assert!(service.login_attempt.lock().await.is_none());
+        let state = last_state(&evt_rx);
+        assert!(!state.busy, "cancel publishes the reset state: {state:?}");
+    }
+
+    #[tokio::test]
+    async fn logout_resets_session_and_preserves_cli_fields() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_VERSION", Some(Path::new("0.8.0")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.initialize().await;
+        assert_eq!(last_state(&evt_rx).screen, Screen::Drive);
+
+        service.logout().await;
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Login);
+        assert_eq!(
+            state.cli_freshness,
+            Some(crate::version::CliFreshness::Outdated),
+            "CLI probe fields survive logout"
+        );
+        assert_eq!(
+            state.cli_tested.as_deref(),
+            Some(crate::version::CLI_TESTED_VERSION)
+        );
+        assert!(state.sync.is_none(), "logout publishes without sync state");
+    }
+
+    #[tokio::test]
+    async fn set_pair_starts_sync_and_rejects_bad_remote() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let env = base_env(&temp);
+
+        let (mut service, evt_rx) = service(&env);
+        service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+        // A plain path and a deep remote root (mock `filesystem info`
+        // returns a folder node for anything).
+        let local = temp.path().join("root");
+        service
+            .set_pair(&local.display().to_string(), "/my-files/Synced")
+            .await;
+        assert_eq!(
+            service.sync.remote_root.as_deref(),
+            Some("/my-files/Synced")
+        );
+        service.stop_sync_loop();
+
+        // file:// URLs are accepted (older UI builds sent them).
+        let url = format!("file://{}", local.display());
+        service.set_pair(&url, "/my-files").await;
+        service.stop_sync_loop();
+
+        // Invalid remote paths publish an error.
+        service
+            .set_pair(&local.display().to_string(), ":::bad")
+            .await;
+        let state = last_state(&evt_rx);
+        assert!(
+            state.error.is_some(),
+            "invalid remote must error: {state:?}"
+        );
+
+        // An unusable local path publishes an error (parent is a file).
+        let blocker = temp.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        service
+            .set_pair(&blocker.join("sub").display().to_string(), "/my-files")
+            .await;
+        let state = last_state(&evt_rx);
+        assert!(state.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn set_autostart_writes_and_removes_entry() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let env = base_env(&temp);
+        let entry = temp.path().join("autostart/proton-drive-gui.desktop");
+
+        let (mut service, _evt_rx) = service(&env);
+        service.set_autostart(true);
+        assert!(service.sync.autostart);
+        let text = std::fs::read_to_string(&entry).expect("entry written");
+        assert!(text.contains("Exec="), "entry content: {text}");
+        assert!(text.contains("--minimized"), "entry content: {text}");
+
+        service.set_autostart(false);
+        assert!(!service.sync.autostart);
+        assert!(!entry.exists(), "entry removed");
+    }
+
+    #[tokio::test]
+    async fn sync_loop_runs_passes_and_shuts_down() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let _env = base_env(&temp);
+        std::fs::create_dir_all(temp.path().join("root")).unwrap();
+
+        let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
+        let (upd_tx, upd_rx) = unbounded::<SyncUpdate>();
+        let (hint_tx, hint_rx) = mpsc::unbounded_channel::<()>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let hint_for_loop = hint_tx.clone();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(sync_loop(
+                cli,
+                temp.path().join("root"),
+                RemotePath::parse("/my-files").unwrap(),
+                upd_tx,
+                hint_for_loop,
+                hint_rx,
+                shutdown_rx,
+            ));
+        });
+
+        let _ = hint_tx.send(());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut settled = false;
+            for u in upd_rx.try_iter() {
+                if u.status == "running" {
+                    settled = true;
+                }
+            }
+            if settled {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "sync loop never settled"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = shutdown_tx.send(true);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn login_reset_state_preserves_cli_fields() {
+        let current = UiState {
+            screen: Screen::Drive,
+            cli_version: Some("cli-drive@0.8.0+1".into()),
+            cli_untested: false,
+            cli_tested: Some("0.9.0".into()),
+            cli_freshness: Some(crate::version::CliFreshness::Outdated),
+            busy: true,
+            ..Default::default()
+        };
+        let reset = login_reset_state(&current);
+        assert_eq!(reset.screen, Screen::Login);
+        assert!(!reset.busy);
+        assert_eq!(reset.cli_version, current.cli_version);
+        assert_eq!(reset.cli_untested, current.cli_untested);
+        assert_eq!(reset.cli_tested, current.cli_tested);
+        assert_eq!(reset.cli_freshness, current.cli_freshness);
+    }
+
+    #[test]
+    fn keyring_probe_decision_matrix() {
+        assert!(keyring_probe_needed(false, false));
+        assert!(!keyring_probe_needed(false, true), "cred store set");
+        assert!(!keyring_probe_needed(true, false), "inside flatpak");
+        assert!(!keyring_probe_needed(true, true));
+    }
+
+    #[tokio::test]
+    async fn state_helpers_publish_expected_events() {
+        let _lock = ENV_LOCK.lock().await;
+        let (evt_tx, evt_rx) = unbounded::<Event>();
+        let (upd_tx, _upd_rx) = unbounded::<SyncUpdate>();
+        let mut service = Service::new(evt_tx, upd_tx);
+
+        service.apply_sync_update(SyncUpdate {
+            status: "running".into(),
+            detail: Some("up to date".into()),
+            settled: true,
+        });
+        assert_eq!(service.sync.status, "running");
+        assert!(service.sync.settled);
+
+        service.set_error("boom");
+        assert_eq!(service.state.error.as_deref(), Some("boom"));
+
+        service.handle(Command::SyncNow).await; // no hints yet: no-op
+        service.handle(Command::Shutdown).await; // no-op
+
+        let state = last_state(&evt_rx);
+        assert_eq!(state.error.as_deref(), Some("boom"));
+        assert_eq!(state.sync.as_ref().map(|s| s.settled), Some(true));
+    }
+
+    #[tokio::test]
+    async fn service_actor_spawns_runs_and_shuts_down() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+
+        let handle = super::spawn();
+        handle.send(Command::Initialize);
+        // The actor applies the command and publishes states.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let states: Vec<UiState> = handle
+                .drain()
+                .into_iter()
+                .map(|ev| match ev {
+                    Event::StateChanged(s) => s,
+                })
+                .collect();
+            if states.iter().any(|s| s.screen == Screen::Login) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "service never reached Login: {states:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        handle.send(Command::Shutdown);
+        // Let the actor thread finish its CLI children before the next
+        // env-mutating test starts.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    #[tokio::test]
+    async fn begin_login_reports_spawn_failure() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let env = base_env(&temp);
+        let (mut service, evt_rx) = service(&env);
+        service.cli = Some(Arc::new(SubprocessCli::new(
+            temp.path().join("does-not-exist"),
+        )));
+        service.begin_login().await;
+        assert!(!service.state.busy);
+        let state = last_state(&evt_rx);
+        assert!(state.error.is_some(), "spawn failure published: {state:?}");
+    }
+
+    #[tokio::test]
+    async fn set_cli_path_saves_and_reinitializes() {
+        let _lock = ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = base_env(&temp);
+        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+
+        let (mut service, evt_rx) = service(&env);
+        service.handle(Command::SetCliPath(mock_cli())).await;
+        // The handler saved the path and re-ran initialize(): Login with
+        // the probed CLI fields.
+        let state = last_state(&evt_rx);
+        assert_eq!(state.screen, Screen::Login);
+        assert_eq!(
+            service.settings.cli_path.as_deref(),
+            Some(mock_cli().as_str())
+        );
+        assert_eq!(
+            service.state.cli_freshness,
+            Some(crate::version::CliFreshness::Current)
         );
     }
 }

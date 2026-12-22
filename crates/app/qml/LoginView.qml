@@ -36,7 +36,7 @@ Item {
 
         Button {
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: !!root.ui.loginUrl
+            visible: !!root.ui.login_url
             text: qsTr("Open sign-in page")
             onClicked: root.appController.openLoginUrl()
         }
@@ -63,8 +63,17 @@ Item {
         }
 
         Text {
-            visible: !!root.ui.cliVersion && root.ui.cliUntested
-            text: qsTr("Warning: untested CLI version %1; some features may not work.").arg(root.ui.cliVersion || "")
+            visible: root.ui.cli_freshness === "outdated"
+            text: qsTr("The Proton Drive CLI %1 is older than the tested version %2. Update it from the download page, or sign-in may fail.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+            color: "#b00020"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+        }
+
+        Text {
+            visible: !!root.ui.cli_version && root.ui.cli_untested && root.ui.cli_freshness !== "outdated"
+            text: qsTr("Warning: untested CLI version %1 (this app was tested with %2); some features may not work.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
             color: "#8a6d00"
             width: parent.width
             wrapMode: Text.WordWrap

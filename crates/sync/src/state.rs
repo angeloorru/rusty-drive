@@ -299,4 +299,18 @@ mod tests {
         assert_eq!(rows[&rel_a].remote_missing, 1, "bump rolled back");
         assert!(rows.contains_key(&rel_b), "delete rolled back");
     }
+
+    #[test]
+    fn corrupt_rel_json_reads_as_error() {
+        let db = StateDb::in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO baseline (rel, local_is_dir, local_size, local_mtime_ms,
+                        remote_uid, remote_is_dir, remote_fingerprint, remote_missing)
+                 VALUES ('not-json', 0, 0, 0, 'u1', 0, '0:0', 0)",
+                [],
+            )
+            .unwrap();
+        assert!(db.rows().is_err(), "unparseable rel must error, not crash");
+    }
 }

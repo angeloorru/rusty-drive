@@ -32,6 +32,57 @@ case "${PDW_MOCK_SCENARIO:-ok}" in
     echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
     sleep 0.1
     exit 0 ;;
+  # Argv-aware mock for app-level tests: behaves like a real CLI enough
+  # for initialize()/login/sync. PDW_MOCK_VERSION selects the reported
+  # version, PDW_MOCK_AUTH=error makes the liveness probe unauthenticated.
+  drive)
+    case "${1:-}" in
+      version)
+        echo "Proton Drive CLI cli-drive@${PDW_MOCK_VERSION:-0.9.0}+75612299"
+        echo "Proton Drive SDK js@0.22.2+75612299"
+        exit 0 ;;
+      auth)
+        if [ "${2:-}" = "logout" ]; then
+          exit 0
+        fi
+        if [ "${PDW_MOCK_AUTH:-ok}" = "error" ]; then
+          echo 'You need to login first' >&2
+          exit 1
+        fi
+        echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
+        sleep 30
+        exit 0 ;;
+      filesystem)
+        # The liveness probe is `filesystem info`: mirror the real CLI,
+        # which exits 1 with "You need to login first" when signed out.
+        if [ "${PDW_MOCK_AUTH:-ok}" = "error" ]; then
+          echo 'You need to login first' >&2
+          exit 1
+        fi
+        case "${2:-}" in
+          list)
+            echo '[]'
+            exit 0 ;;
+          size)
+            echo '{"size":42}'
+            exit 0 ;;
+          create-folder)
+            echo '{"uid":"n2","type":"folder","name":"docs"}'
+            exit 0 ;;
+          upload|download)
+            echo '{"transferredItems":1,"transferredBytes":5,"skippedItems":0,"failedItems":0,"failures":[]}'
+            exit 0 ;;
+          trash)
+            echo '[{"uid":"n1","ok":true}]'
+            exit 0 ;;
+          *)
+            echo '{"uid":"n1","type":"folder","name":"my-files"}'
+            exit 0 ;;
+        esac ;;
+      *)
+        echo "unexpected drive command: $*" >&2
+        exit 2 ;;
+    esac ;;
   *)
     echo "unknown scenario: $PDW_MOCK_SCENARIO" >&2
     exit 2 ;;

@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 pub const DOWNLOAD_PAGE: &str = "https://proton.me/download/drive/cli";
 pub const BINARY_NAME: &str = "proton-drive";
 
+/// True when running inside a Flatpak sandbox. The CLI then runs on the
+/// host through `flatpak-spawn --host`, and the keyring probe is skipped.
+pub fn in_flatpak() -> bool {
+    env::var_os("FLATPAK_ID").is_some()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationSource {
     /// Path configured by the user (app settings).

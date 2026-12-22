@@ -1,0 +1,46 @@
+# Build with `makepkg -f`, then install the result with
+# `pacman -U proton-drive-gui-<version>-<arch>.pkg.tar.zst`.
+# The release workflow builds this package inside an Arch Linux
+# container and attaches it to the GitHub release next to the
+# flatpak bundle.
+pkgname=proton-drive-gui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Qt GUI and tray sync client for Proton Drive (wraps the official CLI, installed separately)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/angeloorru/rust-proton-drive"
+license=('GPL-3.0-or-later')
+# QtQuick.Controls / Dialogs / libQt6QuickControls2 live in
+# qt6-declarative on Arch (there is no qt6-quickcontrols2 package).
+depends=('qt6-base' 'qt6-declarative')
+makedepends=('rust' 'git')
+# The official Proton Drive CLI is deliberately NOT a dependency: install
+# it from https://proton.me/download/drive/cli (e.g. ~/.local/bin/proton-drive).
+# The app shows a notice when the installed CLI differs from the version
+# this build was tested against (cli-tested.txt).
+options=(!debug)
+# Renamed so makepkg checks out into $srcdir/$pkgname even though the
+# repository is named rust-proton-drive.
+source=("${pkgname}::git+${url}#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname"
+  cargo build --release --locked -p proton-drive-gui
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 target/release/proton-drive-gui \
+    "$pkgdir/usr/bin/proton-drive-gui"
+  install -Dm644 data/io.github.angeloorru.rust-proton-drive.desktop \
+    "$pkgdir/usr/share/applications/io.github.angeloorru.rust-proton-drive.desktop"
+  install -Dm644 data/io.github.angeloorru.rust-proton-drive.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.angeloorru.rust-proton-drive.metainfo.xml"
+  for size in 48 64 128 256; do
+    install -Dm644 "build-aux/icons/logo-${size}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.angeloorru.rust-proton-drive.png"
+  done
+  install -Dm644 LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

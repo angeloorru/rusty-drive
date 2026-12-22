@@ -36,6 +36,51 @@ sync engine, the tray indicator, and the GUI.
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
 
+## Installing
+
+### Arch Linux
+
+The release workflow publishes a signed pacman package on every GitHub
+release. Install it directly:
+
+```sh
+curl -fsSL https://angeloorru.github.io/rust-proton-drive/signing-key.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key <key fingerprint>
+sudo pacman -U proton-drive-gui-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+Or add the signed repository to `/etc/pacman.conf` and install with
+`pacman -S proton-drive-gui`:
+
+```ini
+[proton-drive-gui]
+SigLevel = Required DatabaseRequired
+Server = https://angeloorru.github.io/rust-proton-drive/x86_64/
+```
+
+### Flatpak
+
+Each release also ships a single-file Flatpak bundle:
+
+```sh
+flatpak install --user proton-drive-gui-v0.1.0.flatpak
+```
+
+The bundle deliberately does not ship Proton's CLI: install the official
+CLI on the host (e.g. `~/.local/bin/proton-drive`, which must live under
+your home directory), and the app runs it on the host via
+`flatpak-spawn --host`, so the host keyring, cache and network are used.
+Inside Flatpak, "Start at login" writes the autostart entry into the
+sandbox and does not affect the host session, and sync folders must live
+under `$HOME`.
+
+### Official CLI
+
+The Proton Drive CLI is never a package dependency. The app records the
+CLI version it was tested against (`cli-tested.txt`) and shows a notice
+in the window when the installed CLI differs, with a link to the
+official download page.
+
 ## Building
 
 Dependencies (Arch/Arch based): `rust`, `qt6-base`, `qt6-declarative`,

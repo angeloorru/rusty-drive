@@ -1,0 +1,233 @@
+name: Release
+
+# Pushing a v* tag creates the GitHub release (if missing), attaches
+# a ready-to-install flatpak bundle and PGP-signed pacman package, and
+# refreshes the signed pacman repository deployed to GitHub Pages. The
+# manifest's git source and the PKGBUILD must be pointed at this tag
+# first: bump `tag:` in
+# build-aux/io.github.angeloorru.rust-proton-drive.yml, `pkgver=` in
+# build-aux/PKGBUILD, the crate version and the metainfo release in the
+# same commit on main, wait for the flatpak CI to pass, then push the
+# tag. If the tested CLI version changed, bump `cli-tested.txt` too.
+on:
+  push:
+    tags:
+      - 'v*'
+  # Manual runs build the bundles and deploy the repository from the
+  # current branch, without publishing a release, to smoke-test the
+  # pipeline before tagging. The fail-loudly pin checks and the publish
+  # job only apply to tag pushes.
+  workflow_dispatch:
+
+# Least privilege for GITHUB_TOKEN: jobs that need more set their own
+# permissions below (Pages deploy, release publish).
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    name: Build flatpak bundle
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install flatpak and flatpak-builder
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+
+      # Fail loudly
+      - name: Check manifest points at this tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          grep -qE "tag: ${GITHUB_REF_NAME}$" build-aux/io.github.angeloorru.rust-proton-drive.yml || {
+            echo "Manifest must pin tag ${GITHUB_REF_NAME} - bump build-aux/io.github.angeloorru.rust-proton-drive.yml on main first"
+            exit 1
+          }
+
+      - name: Check cargo-sources.json is up to date
+        run: |
+          pip install --user --break-system-packages aiohttp pyyaml tomlkit
+          python3 build-aux/flatpak-cargo-generator.py Cargo.lock -o /tmp/cargo-sources.json
+          diff -u build-aux/cargo-sources.json /tmp/cargo-sources.json
+
+      - name: Build the flatpak
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            --install-deps-from=flathub --repo=repo builddir \
+            build-aux/io.github.angeloorru.rust-proton-drive.yml
+
+      - name: Create flatpak bundle
+        run: |
+          flatpak build-bundle repo "proton-drive-gui-${GITHUB_REF_NAME}.flatpak" \
+            io.github.angeloorru.rust-proton-drive
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: proton-drive-gui-flatpak
+          path: proton-drive-gui-*.flatpak
+          retention-days: 1
+
+  pacman:
+    name: Build pacman package
+    runs-on: ubuntu-26.04
+    # The signing key lives in the release environment, whose required
+    # reviewer must approve every run before the key is unlocked.
+    environment: release
+    env:
+      GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+      GPG_SIGNING_KEY_ID: ${{ secrets.GPG_SIGNING_KEY_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Fail loudly
+      - name: Check PKGBUILD points at this tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          grep -qE "^pkgver=${GITHUB_REF_NAME#v}$" build-aux/PKGBUILD || {
+            echo "PKGBUILD must pin version ${GITHUB_REF_NAME#v} - bump pkgver in build-aux/PKGBUILD on main first"
+            exit 1
+          }
+
+      # makepkg only runs on Arch Linux, so build inside the official
+      # Arch container (docker is preinstalled on ubuntu runners). The
+      # PKGBUILD lives in build-aux/, and makepkg writes its src/ and
+      # pkg/ trees next to it, so build in /tmp and copy only the
+      # finished package and its signature into the workspace. The
+      # package links against the container's Qt, the same versions
+      # pacman users have after a full upgrade.
+      - name: Build and sign the package
+        run: |
+          docker run --rm -v "$PWD:/src" -e GPG_SIGNING_KEY -e GPG_SIGNING_KEY_ID archlinux:latest bash -c "
+            set -e
+            pacman -Sy --noconfirm --needed base-devel rust git qt6-base qt6-declarative
+            useradd -m builder
+            echo \"\$GPG_SIGNING_KEY\" | su - builder -c 'gpg --batch --import'
+            cp /src/build-aux/PKGBUILD /tmp/PKGBUILD
+            su - builder -c \"cd /tmp && GPGKEY=\$GPG_SIGNING_KEY_ID makepkg -f --noconfirm --sign\"
+            cp /tmp/*.pkg.tar.zst /src/
+            cp /tmp/*.pkg.tar.zst.sig /src/
+          "
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: proton-drive-gui-pacman
+          path: |
+            proton-drive-gui-*.pkg.tar.zst
+            proton-drive-gui-*.pkg.tar.zst.sig
+          retention-days: 1
+
+  # Repo database for users who add this project's repository to
+  # pacman.conf and install with `pacman -S`. Pages deploys a full
+  # snapshot, so the repo carries the latest release only: each new
+  # release replaces the previous package. This job signs the database
+  # (release environment), the pages job deploys it.
+  repo:
+    name: Build and sign pacman repository
+    needs: [pacman]
+    runs-on: ubuntu-26.04
+    environment: release
+    env:
+      GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+      GPG_SIGNING_KEY_ID: ${{ secrets.GPG_SIGNING_KEY_ID }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: proton-drive-gui-pacman
+          path: pkgs
+
+      # repo-add ships in Ubuntu's pacman-package-manager. pacman
+      # fetches both the database and the package files from the server
+      # URL users put in pacman.conf, so the database lives in the same
+      # x86_64/ directory as the packages, the same layout Arch's own
+      # mirrors use.
+      - name: Build and sign repository database
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+          sudo apt-get update
+          # repo-add from pacman-package-manager needs bsdtar.
+          sudo apt-get install -y gnupg libarchive-tools pacman-package-manager
+          echo "$GPG_SIGNING_KEY" | gpg --batch --import
+          mkdir -p site/x86_64
+          cp pkgs/*.pkg.tar.zst site/x86_64/
+          cp pkgs/*.pkg.tar.zst.sig site/x86_64/
+          # The public key lives at the site root, so users can import
+          # it with pacman-key before their first install.
+          gpg --armor --export "$GPG_SIGNING_KEY_ID" > site/signing-key.gpg
+          cd site/x86_64
+          repo-add -s -k "$GPG_SIGNING_KEY_ID" proton-drive-gui.db.tar.gz *.pkg.tar.zst
+          # The Pages artifact cannot carry symlinks: replace repo-add's
+          # proton-drive-gui.db -> proton-drive-gui.db.tar.gz links with
+          # real copies (--remove-destination drops the link first).
+          # pacman detects the gzip content itself.
+          cp --remove-destination proton-drive-gui.db.tar.gz proton-drive-gui.db
+          cp --remove-destination proton-drive-gui.db.tar.gz.sig proton-drive-gui.db.sig
+          cp --remove-destination proton-drive-gui.files.tar.gz proton-drive-gui.files
+          cp --remove-destination proton-drive-gui.files.tar.gz.sig proton-drive-gui.files.sig
+
+      - name: Upload repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: proton-drive-gui-pacman-repo
+          path: site
+          retention-days: 1
+
+  # The Pages deployment runs through GitHub's own github-pages
+  # environment, so it stays in its own job, outside the protected
+  # release environment.
+  pages:
+    name: Deploy pacman repository to Pages
+    needs: [repo]
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: proton-drive-gui-pacman-repo
+          path: site
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+
+  publish:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [flatpak, pacman]
+    runs-on: ubuntu-26.04
+    # The default GITHUB_TOKEN cannot create releases without this.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: proton-drive-gui-*
+          merge-multiple: true
+          path: artifacts
+
+      # The PGP signatures carry the package hashes, so checksums.txt is
+      # a convenience against corruption only, not a trust mechanism.
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          sha256sum *.flatpak *.pkg.tar.zst > checksums.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            artifacts/proton-drive-gui-*.flatpak
+            artifacts/proton-drive-gui-*.pkg.tar.zst
+            artifacts/proton-drive-gui-*.pkg.tar.zst.sig
+            artifacts/checksums.txt
+          generate_release_notes: true

@@ -130,6 +130,36 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 color: root.isProblem ? "#b00020" : "#555"
             }
+
+            // CLI freshness notice: the wrapper's tested CLI version is
+            // compiled in; warn when the installed CLI differs.
+            Rectangle {
+                visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
+                width: parent.width
+                radius: 6
+                color: root.ui.cli_freshness === "outdated" ? "#fdecea" : "#fff4ce"
+                border.color: root.ui.cli_freshness === "outdated" ? "#b00020" : "#b58900"
+                Column {
+                    anchors.margins: 10
+                    anchors.fill: parent
+                    spacing: 6
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                        color: root.ui.cli_freshness === "outdated" ? "#8a1c1c" : "#6b5200"
+                        text: root.ui.cli_freshness === "outdated"
+                            ? qsTr("The installed Proton Drive CLI (%1) is older than the version this app was tested with (%2). Please update the CLI.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            : qsTr("The installed Proton Drive CLI (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                    }
+                    Button {
+                        visible: root.ui.cli_freshness === "outdated"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: qsTr("Open download page")
+                        onClicked: root.appController.openDownloadPage()
+                    }
+                }
+            }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 8

@@ -103,3 +103,184 @@ async fn version_parses_leniently_from_any_output() {
     let v = cli.version().await.unwrap();
     assert!(v.cli.is_empty(), "mock banner has no cli-drive@ token");
 }
+
+// ---- argv-aware `drive` scenario: one trait method per test ----
+
+fn drive_cli() -> SubprocessCli {
+    let mut env = proton_drive_core::subprocess::CliEnv::default();
+    env.extra_env
+        .push(("PDW_MOCK_SCENARIO".into(), "drive".into()));
+    SubprocessCli::new(mock_path()).with_env(env)
+}
+
+#[tokio::test]
+async fn version_parses_the_full_banner() {
+    let v = drive_cli().version().await.unwrap();
+    assert_eq!(v.cli, "0.9.0+75612299");
+    assert_eq!(v.sdk, "0.22.2+75612299");
+}
+
+#[tokio::test]
+async fn size_parses_bytes() {
+    assert_eq!(drive_cli().size(&RemotePath::root()).await.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn create_folder_parses_node() {
+    let node = drive_cli()
+        .create_folder(&RemotePath::root(), "docs")
+        .await
+        .unwrap();
+    assert_eq!(node.name.as_deref(), Some("docs"));
+}
+
+#[tokio::test]
+async fn upload_and_download_parse_summaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("a.txt");
+    std::fs::write(&local, b"hello").unwrap();
+    let opts = proton_drive_core::UploadOpts {
+        file_conflict: proton_drive_core::UploadFileStrategy::CreateNewRevision,
+        folder_conflict: proton_drive_core::UploadFolderStrategy::Merge,
+        skip_thumbnails: true,
+    };
+    let summary = drive_cli()
+        .upload(std::slice::from_ref(&local), &RemotePath::root(), &opts)
+        .await
+        .unwrap();
+    assert!(summary.ok(), "{summary:?}");
+
+    let dopts = proton_drive_core::DownloadOpts {
+        file_conflict: proton_drive_core::DownloadFileStrategy::Rename,
+        folder_conflict: proton_drive_core::DownloadFolderStrategy::Merge,
+    };
+    let summary = drive_cli()
+        .download(
+            &[RemotePath::root().join("a.txt").unwrap()],
+            tmp.path(),
+            &dopts,
+        )
+        .await
+        .unwrap();
+    assert!(summary.ok(), "{summary:?}");
+}
+
+#[tokio::test]
+async fn rename_move_trash_restore_and_logout_succeed() {
+    let cli = drive_cli();
+    cli.rename(&RemotePath::root().join("a.txt").unwrap(), "b.txt")
+        .await
+        .unwrap();
+    cli.move_nodes(
+        &[RemotePath::root().join("b.txt").unwrap()],
+        &RemotePath::root().join("docs").unwrap(),
+    )
+    .await
+    .unwrap();
+    cli.trash(&[RemotePath::root().join("docs").unwrap()])
+        .await
+        .unwrap();
+    cli.restore(&[RemotePath::root().join("docs").unwrap()])
+        .await
+        .unwrap();
+    cli.logout().await.unwrap();
+}
+
+// ---- Flatpak host-spawn mode ----
+
+/// Serializes tests that mutate PATH (async: the guard is held across
+/// CLI spawn awaits).
+static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct PathGuard {
+    old: Option<std::ffi::OsString>,
+}
+
+impl PathGuard {
+    /// Prepend `dir` to PATH, restoring it on drop.
+    fn prepend(dir: &Path) -> Self {
+        let old = std::env::var_os("PATH");
+        let mut paths = vec![dir.to_path_buf()];
+        if let Some(old) = &old {
+            paths.extend(std::env::split_paths(old));
+        }
+        // SAFETY: serialized by PATH_LOCK; single-threaded test env.
+        unsafe {
+            std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+        }
+        Self { old }
+    }
+}
+
+impl Drop for PathGuard {
+    fn drop(&mut self) {
+        // SAFETY: serialized by PATH_LOCK.
+        match &self.old {
+            Some(v) => unsafe { std::env::set_var("PATH", v) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
+    }
+}
+
+#[tokio::test]
+async fn flatpak_host_spawn_forwards_env_and_runs() {
+    let _lock = PATH_LOCK.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    // A fake flatpak-spawn that logs its argv and prints a folder node.
+    let log = tmp.path().join("spawn.log");
+    let script = tmp.path().join("flatpak-spawn");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '{{\"uid\":\"n1\",\"type\":\"folder\",\"name\":\"my-files\"}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _guard = PathGuard::prepend(tmp.path());
+
+    let env = proton_drive_core::subprocess::CliEnv {
+        credentials_store: Some("pass".into()),
+        cache_dir: Some(PathBuf::from("/cache/x")),
+        log_level: None,
+        extra_env: vec![("PDW_MOCK_SCENARIO".into(), "drive".into())],
+    };
+    let cli = SubprocessCli::new(mock_path())
+        .with_env(env)
+        .with_spawn_mode(proton_drive_core::subprocess::SpawnMode::FlatpakHost);
+
+    let node = cli.info(&RemotePath::root()).await.unwrap();
+    assert_eq!(node.uid, "n1");
+
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(log.starts_with("--host\n"), "log: {log}");
+    assert!(
+        log.contains("--env=PROTON_DRIVE_CREDENTIALS_STORE=pass\n"),
+        "log: {log}"
+    );
+    assert!(
+        log.contains("--env=PROTON_DRIVE_CACHE_DIR=/cache/x\n"),
+        "log: {log}"
+    );
+    assert!(
+        log.contains("--env=PDW_MOCK_SCENARIO=drive\n"),
+        "log: {log}"
+    );
+    assert!(
+        log.contains(&mock_path().display().to_string()),
+        "log: {log}"
+    );
+}
+
+#[tokio::test]
+async fn flatpak_host_spawn_missing_launcher_errors() {
+    let _lock = PATH_LOCK.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let _guard = PathGuard::prepend(tmp.path());
+    let cli = SubprocessCli::new(mock_path())
+        .with_spawn_mode(proton_drive_core::subprocess::SpawnMode::FlatpakHost);
+    let err = cli.info(&RemotePath::root()).await.unwrap_err();
+    assert!(matches!(err, Error::Launch(_)), "got: {err:?}");
+}

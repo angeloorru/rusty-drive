@@ -271,4 +271,24 @@ mod tests {
         assert_eq!(RemotePath::root().file_name().as_deref(), Some("my-files"));
         assert_eq!(RemotePath::parse("/").unwrap().file_name(), None);
     }
+
+    #[test]
+    fn display_and_join_uid() {
+        let p = RemotePath::parse("/my-files/docs").unwrap();
+        assert_eq!(p.to_string(), "/my-files/docs");
+        let u = RemotePath::root().join_uid("abc").unwrap();
+        assert!(u.as_str().contains("abc"));
+    }
+
+    #[test]
+    fn trailing_slash_and_whitespace_are_tolerated() {
+        assert_eq!(
+            RemotePath::parse("/my-files/ ").unwrap().as_str(),
+            "/my-files"
+        );
+        assert_eq!(
+            RemotePath::parse("  /my-files  ").unwrap().as_str(),
+            "/my-files"
+        );
+    }
 }

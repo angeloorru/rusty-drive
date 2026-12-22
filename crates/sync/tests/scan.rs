@@ -97,3 +97,14 @@ fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
 
 #[allow(dead_code)]
 fn _keep_path_import(_: &Path) {}
+
+#[tokio::test]
+async fn remote_scan_retries_throttled_listings() {
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.fail_next([proton_drive_core::CliErrorKind::Throttled])
+        .await;
+    let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
+    assert!(scan.complete, "one throttle retries and succeeds");
+    assert!(!scan.offline);
+}

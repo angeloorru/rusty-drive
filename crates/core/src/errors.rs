@@ -220,4 +220,36 @@ mod tests {
             CliErrorKind::NotAuthenticated
         );
     }
+
+    #[test]
+    fn helpers_classify_offline_and_auth() {
+        let offline = Error::CliFailed {
+            code: Some(1),
+            kind: CliErrorKind::Offline,
+            stderr: "getaddrinfo ENOTFOUND api.proton.me".into(),
+        };
+        assert_eq!(offline.kind(), Some(CliErrorKind::Offline));
+        assert!(!offline.is_not_authenticated());
+
+        let auth = Error::CliFailed {
+            code: Some(1),
+            kind: CliErrorKind::NotAuthenticated,
+            stderr: "You need to login first".into(),
+        };
+        assert!(auth.is_not_authenticated());
+
+        assert_eq!(Error::Timeout.kind(), None);
+        assert_eq!(Error::Other("x".into()).kind(), None);
+    }
+
+    #[test]
+    fn display_messages_are_stable() {
+        let e = Error::CliFailed {
+            code: Some(1),
+            kind: CliErrorKind::Generic,
+            stderr: "boom".into(),
+        };
+        assert!(e.to_string().contains("boom"), "{}", e);
+        assert_eq!(Error::Timeout.to_string(), "operation timed out");
+    }
 }

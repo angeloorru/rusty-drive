@@ -354,4 +354,88 @@ mod tests {
         assert_eq!(v.cli, "0.9.0+75612299");
         assert_eq!(v.sdk, "0.22.2+75612299");
     }
+
+    #[test]
+    fn parse_output_rejects_garbage_and_empty() {
+        assert!(matches!(
+            parse_output(b"not json at all"),
+            Err(Error::Schema(_))
+        ));
+        assert!(matches!(parse_output(b""), Err(Error::Schema(_))));
+    }
+
+    #[test]
+    fn parse_output_accepts_single_object_and_ndjson() {
+        let v = parse_output(b"{\"a\":1}").unwrap();
+        assert_eq!(v["a"], 1);
+        let v = parse_output(b"{\"a\":1}\n{\"a\":2}\n").unwrap();
+        assert!(v.is_array());
+    }
+
+    #[test]
+    fn nodes_accepts_single_object() {
+        let v: Value =
+            serde_json::from_str("{\"uid\":\"u1\",\"type\":\"file\",\"name\":\"a.txt\"}").unwrap();
+        let nodes = nodes(&v).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].uid, "u1");
+    }
+
+    #[test]
+    fn nodes_rejects_scalars() {
+        assert!(nodes(&Value::from(3)).is_err());
+    }
+
+    #[test]
+    fn size_bytes_accepts_nested_shapes() {
+        for json in ["{\"size\":42}", "{\"size\":{\"value\":42}}"] {
+            let v: Value = serde_json::from_str(json).unwrap();
+            assert_eq!(size_bytes(&v).unwrap(), 42, "{json}");
+        }
+        let v: Value = serde_json::from_str("{}").unwrap();
+        assert!(size_bytes(&v).is_err());
+    }
+
+    #[test]
+    fn uid_results_parses_and_rejects() {
+        let v: Value =
+            serde_json::from_str("[{\"uid\":\"u1\",\"ok\":true},{\"uid\":\"u2\",\"ok\":false}]")
+                .unwrap();
+        assert_eq!(
+            uid_results(&v).unwrap(),
+            vec![("u1".into(), true), ("u2".into(), false)]
+        );
+        assert!(uid_results(&Value::from("nope")).is_err());
+    }
+
+    #[test]
+    fn transfer_summary_reads_wrapped_and_flat() {
+        let flat: Value = serde_json::from_str(
+            "{\"transferredItems\":1,\"transferredBytes\":5,\"skippedItems\":0,\"failedItems\":0,\"failures\":[]}",
+        )
+        .unwrap();
+        assert!(transfer_summary(&flat).unwrap().ok());
+
+        let wrapped: Value = serde_json::from_str(
+            "{\"summary\":{\"transferredItems\":0,\"failedItems\":2},\"failures\":[{\"name\":\"a.txt\",\"error\":\"quota\"}],\"operation\":\"upload\"}",
+        )
+        .unwrap();
+        let s = transfer_summary(&wrapped).unwrap();
+        assert!(!s.ok());
+        assert_eq!(s.failures.len(), 1);
+        assert_eq!(s.failures[0].name, "a.txt");
+        assert_eq!(s.failures[0].error, "quota");
+        assert_eq!(s.operation, Some(TransferOp::Upload));
+    }
+
+    #[test]
+    fn cli_version_text_parses_and_falls_back() {
+        let c =
+            cli_version_text("Proton Drive CLI cli-drive@0.9.0+1\nProton Drive SDK js@0.22.2+2\n");
+        assert_eq!(c.cli, "0.9.0+1");
+        assert_eq!(c.sdk, "0.22.2+2");
+        let c = cli_version_text("no banner here");
+        assert_eq!(c.cli, "");
+        assert_eq!(c.sdk, "");
+    }
 }

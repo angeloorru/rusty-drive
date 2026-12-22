@@ -11,4 +11,5 @@ pub mod service;
 pub mod settings;
 pub mod tray;
 pub mod uistate;
+pub mod version;
 pub mod watch;

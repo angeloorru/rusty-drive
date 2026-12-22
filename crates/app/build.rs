@@ -6,6 +6,29 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
+    // Embed the tested official-CLI version (repo-root cli-tested.txt) so
+    // the app can tell users when their installed CLI differs from the
+    // version this build was verified against. The rerun-if-changed is
+    // required: cxx-qt-build emits its own rerun directives, which stops
+    // Cargo from re-running this script for other files.
+    let manifest_dir = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"),
+    );
+    let tested_path = manifest_dir.join("../../cli-tested.txt");
+    println!("cargo:rerun-if-changed={}", tested_path.display());
+    let tested = std::fs::read_to_string(&tested_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", tested_path.display()))
+        .trim()
+        .to_owned();
+    assert!(
+        !tested.is_empty()
+            && tested
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+        "cli-tested.txt must be a dotted numeric version like 0.9.0, got {tested:?}"
+    );
+    println!("cargo:rustc-env=PDW_CLI_TESTED_VERSION={tested}");
+
     let builder =
         CxxQtBuilder::new_qml_module(QmlModule::new("org.rustproton.drivegui").qml_files([
             "qml/Main.qml",

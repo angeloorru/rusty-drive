@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Proton Drive
+Comment=Sync a folder with Proton Drive
+Exec=proton-drive-gui
+Icon=io.github.angeloorru.rust-proton-drive
+Terminal=false
+Type=Application
+Categories=Utility;FileTools;
+Keywords=Proton;Drive;Sync;Cloud;
+StartupNotify=true
+StartupWMClass=proton-drive-gui

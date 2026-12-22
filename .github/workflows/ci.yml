@@ -1,0 +1,119 @@
+name: CI
+
+# Runs on every pull request (forks included) and on main after each
+# merge. Feature-branch pushes are covered by the PR run, so nothing
+# runs twice for the same commit.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege for GITHUB_TOKEN: these jobs only read the repo.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Format, lint and test
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Qt dependencies
+        # The runner image ships a Microsoft apt source that can break
+        # apt-get update; nothing here needs it, so drop it first.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+            qml6-module-qtquick qml6-module-qtquick-window \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-dialogs dbus
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Tests and the QML smoke check run headless: offscreen Qt plus a
+      # private D-Bus session for the tray service. --nocapture streams
+      # progress into the log.
+      - name: Run tests
+        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo test -- --nocapture
+
+      - name: QML smoke test
+        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo run -p proton-drive-gui -- --smoke-test
+
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Qt dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+            qml6-module-qtquick qml6-module-qtquick-window \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-dialogs dbus
+
+      # The Qt bridge boundary (cxxqt_object.rs, main.rs) only runs under
+      # a live QObject/QML stack, and mock.rs is test-support code, so
+      # both are excluded from the line gate.
+      - name: Measure coverage (minimum 90% of lines)
+        run: |
+          dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo llvm-cov \
+            --fail-under-lines 90 \
+            --ignore-filename-regex 'crates/app/src/(cxxqt_object|main)\.rs|crates/core/src/mock\.rs'
+
+  # The release workflow fails loudly when pkgver and the manifest's tag
+  # pin drift apart; this job moves that check to PR time, before a
+  # broken release can burn a tag. It deliberately does not run makepkg:
+  # the full container build stays at tag time.
+  pkgbuild:
+    name: Validate PKGBUILD
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check PKGBUILD syntax and version pins
+        run: |
+          bash -n build-aux/PKGBUILD
+          pkgver=$(grep -E '^pkgver=' build-aux/PKGBUILD | cut -d= -f2)
+          tag=$(grep -E '^[[:space:]]*tag:' build-aux/io.github.angeloorru.rust-proton-drive.yml | awk '{print $2}')
+          test "v${pkgver}" = "${tag}" || {
+            echo "PKGBUILD pkgver=${pkgver} does not match manifest tag=${tag}"
+            echo "Bump pkgver in build-aux/PKGBUILD and tag: in the manifest in the same commit"
+            exit 1
+          }
+          grep -Eq '^[0-9]+(\.[0-9]+){2}$' cli-tested.txt || {
+            echo "cli-tested.txt must contain a dotted numeric version"
+            exit 1
+          }

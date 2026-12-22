@@ -45,7 +45,7 @@ pub fn move_into_place(from: &Path, to: &Path) -> crate::Result<()> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> crate::Result<()> {
+pub fn copy_tree(from: &Path, to: &Path) -> crate::Result<()> {
     let meta = std::fs::metadata(from)?;
     if meta.is_dir() {
         std::fs::create_dir_all(to)?;

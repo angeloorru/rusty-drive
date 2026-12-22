@@ -515,3 +515,30 @@ async fn local_edit_after_settle_reuploads() {
 
 #[allow(dead_code)]
 fn _pathbuf(_: PathBuf) {}
+
+#[tokio::test]
+async fn engine_reports_progress_and_creates_remote_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    let db = StateDb::open(&temp.path().join("state.db")).unwrap();
+    let mut engine = Engine::new(
+        cli.clone(),
+        temp.path().join("root"),
+        // A deeper root: ensure_remote_root probes and creates it.
+        RemotePath::parse("/my-files/Synced").unwrap(),
+        db,
+        ConflictPolicy::KeepBoth,
+        temp.path().join("staging"),
+        temp.path().join("quarantine"),
+    );
+
+    let (tx, rx) = crossbeam_channel::unbounded::<usize>();
+    engine.set_progress(tx);
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(matches!(out, Outcome::Applied { ops, .. } if ops > 0));
+    let counts: Vec<usize> = rx.try_iter().collect();
+    assert!(!counts.is_empty(), "progress events flowed");
+}

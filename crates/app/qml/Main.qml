@@ -47,8 +47,10 @@ ApplicationWindow {
             if (s.screen && s.screen !== window.currentScreen)
                 window.currentScreen = s.screen
             // Once the sync pair is running, the app lives in the tray:
-            // hide the window (MEGA-style, no panel needed).
-            if (s.sync && s.sync.status === 'running' && !window.syncHideDone) {
+            // hide the window (MEGA-style, no panel needed). A CLI
+            // freshness notice keeps it visible once so the user sees it.
+            if (s.sync && s.sync.status === 'running' && !window.syncHideDone
+                    && s.cli_freshness !== 'outdated' && s.cli_freshness !== 'newer') {
                 window.syncHideDone = true
                 window.hide()
             }

@@ -8,7 +8,16 @@ use std::path::PathBuf;
 /// tracks the live Plasma palette; the kdeglobals fallback covers
 /// sessions without the portal backend.
 pub fn read_dark() -> bool {
-    portal_dark().unwrap_or_else(kdeglobals_dark)
+    portal_dark().unwrap_or_else(|| kdeglobals_dark_in(&config_dir()))
+}
+
+/// The kdeglobals fallback with an explicit config directory (tests).
+pub fn kdeglobals_dark_in(config_dir: &std::path::Path) -> bool {
+    let path = config_dir.join("kdeglobals");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    luminance_classify(&text).unwrap_or(false)
 }
 
 /// portal `color-scheme` value to dark preference: 0 = no preference,
@@ -42,15 +51,6 @@ fn portal_dark() -> Option<bool> {
         inner.try_into().ok()
     })?;
     classify(u)
-}
-
-/// kdeglobals fallback: the luminance of `[Colors:Window] BackgroundNormal`.
-fn kdeglobals_dark() -> bool {
-    let path = config_dir().join("kdeglobals");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    luminance_classify(&text).unwrap_or(false)
 }
 
 fn config_dir() -> PathBuf {
@@ -139,5 +139,32 @@ mod tests {
             luminance_classify("[Colors:Window]\nBackgroundNormal=9999,9999,9999\n"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn kdeglobals_dark_in_classifies_temp_config() {
+        let temp = tempfile::tempdir().unwrap();
+        // Dark scheme.
+        std::fs::write(
+            temp.path().join("kdeglobals"),
+            "[Colors:Window]\nBackgroundNormal=37,38,44\n",
+        )
+        .unwrap();
+        assert!(kdeglobals_dark_in(temp.path()));
+        // Light scheme.
+        std::fs::write(
+            temp.path().join("kdeglobals"),
+            "[Colors:Window]\nBackgroundNormal=239,240,241\n",
+        )
+        .unwrap();
+        assert!(!kdeglobals_dark_in(temp.path()));
+        // Missing file: light by default.
+        std::fs::remove_file(temp.path().join("kdeglobals")).unwrap();
+        assert!(!kdeglobals_dark_in(temp.path()));
     }
 }

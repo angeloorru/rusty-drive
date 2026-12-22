@@ -158,3 +158,84 @@ pub enum ConflictPolicy {
 pub fn rel_of(segments: &[String]) -> RelPath {
     segments.to_vec()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_op_displays() {
+        let rel: RelPath = vec!["a".into()];
+        let from: RelPath = vec!["a".into()];
+        let to: RelPath = vec!["b".into()];
+        let ops = vec![
+            Op::CreateRemoteDir { rel: rel.clone() },
+            Op::CreateLocalDir { rel: rel.clone() },
+            Op::UploadFile { rel: rel.clone() },
+            Op::DownloadFile { rel: rel.clone() },
+            Op::DownloadAs {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            Op::RenameRemote {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            Op::RenameLocal {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            Op::MoveRemote {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            Op::MoveLocal {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            Op::TrashRemote {
+                rel: rel.clone(),
+                expect_uid: "u1".into(),
+            },
+            Op::TrashLocal { rel: rel.clone() },
+            Op::DeleteLocal { rel: rel.clone() },
+        ];
+        for op in ops {
+            assert!(!op.to_string().is_empty(), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn remote_stat_from_node_branches() {
+        use proton_drive_core::NodeType;
+        let node = proton_drive_core::RemoteNode {
+            uid: "u1".into(),
+            parent_uid: Some("root".into()),
+            name: Some("a.txt".into()),
+            node_type: NodeType::File,
+            size: None,
+            claimed_size: Some(5),
+            modification_time: Some("2026-01-01T00:00:00.000Z".into()),
+            media_type: None,
+            is_shared: false,
+            trash_time: None,
+        };
+        let stat = RemoteStat::from_node(&node);
+        assert!(!stat.is_dir);
+        assert!(stat.fingerprint.contains("5"));
+        assert_eq!(stat.uid, "u1");
+
+        let mut dir = node.clone();
+        dir.node_type = NodeType::Folder;
+        dir.name = Some("docs".into());
+        assert!(RemoteStat::from_node(&dir).is_dir);
+    }
+
+    #[test]
+    fn rel_of_builds_from_segments() {
+        assert_eq!(
+            rel_of(&["a".to_string(), "b".to_string()]),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+}

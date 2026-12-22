@@ -58,9 +58,78 @@ enum RunKind {
 pub struct SubprocessCli {
     path: PathBuf,
     env: CliEnv,
+    spawn_mode: SpawnMode,
     stdout_cap: usize,
     stderr_cap: usize,
     command_timeout: Duration,
+}
+
+/// How the CLI process is launched. Inside a Flatpak sandbox the CLI
+/// cannot be exec'd directly: it runs unsandboxed on the host through
+/// `flatpak-spawn --host` (requires the org.freedesktop.Flatpak portal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpawnMode {
+    #[default]
+    Direct,
+    FlatpakHost,
+}
+
+impl SpawnMode {
+    /// Detect the mode from the environment (FLATPAK_ID is set inside a
+    /// Flatpak sandbox).
+    pub fn detect() -> Self {
+        if crate::locate::in_flatpak() {
+            Self::FlatpakHost
+        } else {
+            Self::Direct
+        }
+    }
+}
+
+/// Program + arguments for one CLI invocation. In FlatpakHost mode the
+/// CLI env overrides are forwarded with `--env=KEY=VALUE`: flatpak-spawn
+/// does not inherit the sandbox environment, while the host process keeps
+/// the host's DBUS/HOME/PATH/keyring/network.
+pub(crate) fn command_line(
+    mode: SpawnMode,
+    path: &Path,
+    argv: &[OsString],
+    env: &CliEnv,
+) -> (OsString, Vec<OsString>) {
+    match mode {
+        SpawnMode::Direct => (path.as_os_str().to_owned(), argv.to_vec()),
+        SpawnMode::FlatpakHost => {
+            let mut args: Vec<OsString> = vec!["--host".into()];
+            for (key, value) in env_pairs(env) {
+                let mut arg = OsString::from("--env=");
+                arg.push(key);
+                arg.push("=");
+                arg.push(value);
+                args.push(arg);
+            }
+            args.push(path.as_os_str().to_owned());
+            args.extend(argv.iter().cloned());
+            (OsString::from("flatpak-spawn"), args)
+        }
+    }
+}
+
+/// The CLI env overrides as (key, value) pairs, in apply order.
+pub(crate) fn env_pairs(env: &CliEnv) -> Vec<(OsString, OsString)> {
+    let mut pairs: Vec<(OsString, OsString)> = Vec::new();
+    if let Some(store) = &env.credentials_store {
+        pairs.push(("PROTON_DRIVE_CREDENTIALS_STORE".into(), store.into()));
+    }
+    if let Some(dir) = &env.cache_dir {
+        pairs.push(("PROTON_DRIVE_CACHE_DIR".into(), dir.as_os_str().into()));
+    }
+    if let Some(level) = &env.log_level {
+        pairs.push(("PROTON_DRIVE_LOG_LEVEL".into(), level.into()));
+    }
+    for (key, value) in &env.extra_env {
+        pairs.push((key.clone(), value.clone()));
+    }
+    pairs
 }
 
 impl SubprocessCli {
@@ -68,10 +137,20 @@ impl SubprocessCli {
         Self {
             path,
             env: CliEnv::default(),
+            spawn_mode: SpawnMode::detect(),
             stdout_cap: DEFAULT_STDOUT_CAP,
             stderr_cap: DEFAULT_STDERR_CAP,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
         }
+    }
+
+    pub fn with_spawn_mode(mut self, mode: SpawnMode) -> Self {
+        self.spawn_mode = mode;
+        self
+    }
+
+    pub fn spawn_mode(&self) -> SpawnMode {
+        self.spawn_mode
     }
 
     pub fn with_env(mut self, env: CliEnv) -> Self {
@@ -100,28 +179,24 @@ impl SubprocessCli {
     }
 
     fn apply_env(&self, cmd: &mut Command) {
-        if let Some(store) = &self.env.credentials_store {
-            cmd.env("PROTON_DRIVE_CREDENTIALS_STORE", store);
-        }
-        if let Some(dir) = &self.env.cache_dir {
-            cmd.env("PROTON_DRIVE_CACHE_DIR", dir);
-        }
-        if let Some(level) = &self.env.log_level {
-            cmd.env("PROTON_DRIVE_LOG_LEVEL", level);
-        }
-        for (key, value) in &self.env.extra_env {
+        for (key, value) in env_pairs(&self.env) {
             cmd.env(key, value);
         }
     }
 
     /// Run one CLI invocation; returns stdout bytes on success.
     async fn run(&self, argv: Vec<OsString>, kind: RunKind) -> Result<Vec<u8>> {
-        let mut cmd = Command::new(&self.path);
-        cmd.args(argv)
+        let (program, args) = command_line(self.spawn_mode, &self.path, &argv, &self.env);
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.apply_env(&mut cmd);
+        // In FlatpakHost mode the env overrides are forwarded as
+        // flatpak-spawn --env flags; the host process keeps the host env.
+        if self.spawn_mode == SpawnMode::Direct {
+            self.apply_env(&mut cmd);
+        }
         #[cfg(unix)]
         {
             cmd.process_group(0);
@@ -183,7 +258,7 @@ impl DriveCli for SubprocessCli {
     }
 
     async fn login(&self) -> Result<LoginAttempt> {
-        LoginAttempt::spawn(&self.path, &self.env, self.stderr_cap).await
+        LoginAttempt::spawn(&self.path, &self.env, self.spawn_mode, self.stderr_cap).await
     }
 
     async fn logout(&self) -> Result<()> {
@@ -372,5 +447,72 @@ mod tests {
         assert_eq!(s, "7890");
         let s2 = tail_text(b"ab", 4);
         assert_eq!(s2, "ab");
+    }
+
+    #[test]
+    fn command_line_direct_keeps_program_and_argv() {
+        let argv: Vec<OsString> = vec!["filesystem".into(), "list".into(), "--json".into()];
+        let (program, args) = command_line(
+            SpawnMode::Direct,
+            Path::new("/usr/bin/proton-drive"),
+            &argv,
+            &CliEnv::default(),
+        );
+        assert_eq!(program, OsString::from("/usr/bin/proton-drive"));
+        assert_eq!(args, argv);
+    }
+
+    #[test]
+    fn command_line_flatpak_host_forwards_env() {
+        let env = CliEnv {
+            credentials_store: Some("pass".into()),
+            cache_dir: Some(PathBuf::from("/cache/x")),
+            log_level: Some("debug".into()),
+            extra_env: vec![("PDW_MOCK_SCENARIO".into(), "drive".into())],
+        };
+        let argv: Vec<OsString> = vec!["filesystem".into(), "info".into()];
+        let (program, args) = command_line(
+            SpawnMode::FlatpakHost,
+            Path::new("/usr/bin/proton-drive"),
+            &argv,
+            &env,
+        );
+        assert_eq!(program, OsString::from("flatpak-spawn"));
+        let expect: Vec<OsString> = vec![
+            "--host".into(),
+            "--env=PROTON_DRIVE_CREDENTIALS_STORE=pass".into(),
+            "--env=PROTON_DRIVE_CACHE_DIR=/cache/x".into(),
+            "--env=PROTON_DRIVE_LOG_LEVEL=debug".into(),
+            "--env=PDW_MOCK_SCENARIO=drive".into(),
+            "/usr/bin/proton-drive".into(),
+            "filesystem".into(),
+            "info".into(),
+        ];
+        assert_eq!(args, expect);
+    }
+
+    #[test]
+    fn spawn_mode_detects_flatpak_env() {
+        // Serialize: env is process-global and other tests run in parallel.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap();
+        // SAFETY: guarded by LOCK; single mutation at a time.
+        let old = std::env::var_os("FLATPAK_ID");
+        unsafe { std::env::remove_var("FLATPAK_ID") };
+        assert_eq!(SpawnMode::detect(), SpawnMode::Direct);
+        unsafe { std::env::set_var("FLATPAK_ID", "io.github.angeloorru.rust-proton-drive") };
+        assert_eq!(SpawnMode::detect(), SpawnMode::FlatpakHost);
+        match old {
+            Some(v) => unsafe { std::env::set_var("FLATPAK_ID", v) },
+            None => unsafe { std::env::remove_var("FLATPAK_ID") },
+        }
+    }
+
+    #[test]
+    fn with_spawn_mode_overrides_detection() {
+        let cli = SubprocessCli::new(PathBuf::from("/usr/bin/env"));
+        assert_eq!(cli.spawn_mode(), SpawnMode::detect());
+        let cli = cli.with_spawn_mode(SpawnMode::FlatpakHost);
+        assert_eq!(cli.spawn_mode(), SpawnMode::FlatpakHost);
     }
 }

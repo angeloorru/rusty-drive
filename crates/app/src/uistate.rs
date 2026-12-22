@@ -78,6 +78,10 @@ pub fn tray_status(state: &UiState) -> Option<&'static str> {
 pub struct UiState {
     pub screen: Screen,
     pub busy: bool,
+    /// CLI version this build was tested against (from cli-tested.txt).
+    pub cli_tested: Option<String>,
+    /// "current" | "outdated" | "newer"; None when unknown/unparseable.
+    pub cli_freshness: Option<crate::version::CliFreshness>,
     pub error: Option<String>,
     /// Sign-in URL emitted by `auth login` (sensitive: shown, never logged).
     pub login_url: Option<String>,
