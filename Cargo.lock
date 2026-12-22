@@ -1265,7 +1265,6 @@ dependencies = [
  "crossbeam-channel",
  "futures",
  "libc",
- "notify",
  "rusqlite",
  "rusty-drive-core",
  "serde_json",

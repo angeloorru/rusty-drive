@@ -267,19 +267,23 @@ Item {
         }
     }
 
-    // FolderDialog returns a file:// URL, not a path.
-    function fromFileUrl(u) {
-        var s = String(u).replace(/^file:\/\//, "")
+    // FolderDialog returns a file:// URL, not a path. Strip the scheme and
+    // decode the percent escapes. Qt encodes every literal "%" as "%25",
+    // so decoding normally cannot fail; if it ever does, log the raw URL
+    // and keep the undecoded path rather than silently swallowing it.
+    function applyFolderSelection(url) {
+        let path = String(url).replace(/^file:\/\//, "")
         try {
-            return decodeURIComponent(s)
+            path = decodeURIComponent(path)
         } catch (e) {
-            return s
+            console.warn("Cannot decode folder URL, keeping raw path:", url, e)
         }
+        root.pendingLocalPath = path
     }
 
     FolderDialog {
         id: localFolderDialog
         title: qsTr("Choose the folder to sync")
-        onAccepted: root.pendingLocalPath = root.fromFileUrl(selectedFolder)
+        onAccepted: root.applyFolderSelection(selectedFolder)
     }
 }
