@@ -5,6 +5,7 @@ Item {
     id: root
 
     required property var appController
+    required property var theme
     property var appState: ({})
     property var ui: root.appState || ({})
 
@@ -23,7 +24,7 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            color: "#555"
+            color: theme.muted
             text: qsTr("Sign in to sync your folder. Your browser opens for sign-in; your password never enters this app. The session is stored securely in your system keyring.")
         }
 
@@ -56,7 +57,7 @@ Item {
         Text {
             visible: !!root.ui.error
             text: root.ui.error || ""
-            color: "#b00020"
+            color: theme.error
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
@@ -72,7 +73,7 @@ Item {
         Text {
             visible: root.ui.cli_freshness === "outdated"
             text: qsTr("The installed command-line client %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-            color: "#b00020"
+            color: theme.error
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
@@ -81,7 +82,7 @@ Item {
         Text {
             visible: !!root.ui.cli_version && root.ui.cli_untested && root.ui.cli_freshness !== "outdated"
             text: qsTr("Warning: the installed CLI version %1 is newer than the tested version %2, so some features may not work as expected.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-            color: "#8a6d00"
+            color: theme.warn
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter

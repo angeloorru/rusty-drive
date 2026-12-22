@@ -139,7 +139,7 @@ migrated to `~/.local/state/...` and removed on first run.
 | `~/.local/state/proton-drive-cli/` | CLI state |
 | `~/.cache/proton-drive-cli/` | CLI cache |
 
-## Complete uninstall (nothing left)
+## Complete uninstall
 
 ```sh
 # 1. Quit the app: tray icon → right-click → Quit (or kill the process)

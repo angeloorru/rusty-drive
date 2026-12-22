@@ -22,6 +22,7 @@ notify.workspace = true
 fs4.workspace = true
 zbus.workspace = true
 ksni.workspace = true
+futures = "0.3"
 [build-dependencies]
 cxx-qt-build.workspace = true
 

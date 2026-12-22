@@ -8,6 +8,7 @@
 pub mod cxxqt_object;
 pub mod instance;
 pub mod opener;
+pub mod picker;
 pub mod service;
 pub mod settings;
 pub mod tray;

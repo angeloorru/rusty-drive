@@ -44,6 +44,13 @@ pub mod qobject {
         #[qproperty(QString, state_json, cxx_name = "stateJson")]
         #[qproperty(bool, start_minimized, cxx_name = "startMinimized")]
         #[qproperty(bool, tray_available, cxx_name = "trayAvailable")]
+        /// Folder returned by the OS picker; QML copies it into the pair
+        /// form when the change signal fires.
+        #[qproperty(QString, picked_folder, cxx_name = "pickedFolder")]
+        /// Error from the last picker attempt, shown in the pair form.
+        #[qproperty(QString, picker_error, cxx_name = "pickerError")]
+        /// True while the OS folder dialog is open.
+        #[qproperty(bool, picker_open, cxx_name = "pickerOpen")]
         type AppController = super::AppControllerRust;
     }
 
@@ -90,6 +97,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setPair"]
         fn set_pair(self: Pin<&mut AppController>, local: QString, remote: QString);
+
+        #[qinvokable]
+        #[cxx_name = "browseLocalFolder"]
+        fn browse_local_folder(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "syncNow"]
@@ -160,10 +171,21 @@ pub struct AppControllerRust {
     /// Deadline for the graceful quit handshake; if the service has not
     /// confirmed shutdown by then (or died), the controller quits anyway.
     quit_deadline: Option<Instant>,
+    /// Folder returned by the OS picker (backing field of `pickedFolder`).
+    picked_folder: cxx_qt_lib::QString,
+    /// Error from the last picker attempt (backing field of `pickerError`).
+    picker_error: cxx_qt_lib::QString,
+    /// True while the OS folder dialog is open (backing field of
+    /// `pickerOpen`).
+    picker_open: bool,
+    /// Outcome channel from the picker thread; drained in `poll_events`.
+    picker_tx: crossbeam_channel::Sender<crate::picker::PickerResult>,
+    picker_rx: crossbeam_channel::Receiver<crate::picker::PickerResult>,
 }
 
 impl Default for AppControllerRust {
     fn default() -> Self {
+        let (picker_tx, picker_rx) = crossbeam_channel::unbounded();
         Self {
             service: service::spawn(),
             state_json: cxx_qt_lib::QString::from(&UiState::default().to_json()),
@@ -176,6 +198,11 @@ impl Default for AppControllerRust {
             dark: Arc::new(AtomicBool::new(false)),
             start_minimized: std::env::var_os("RD_START_MINIMIZED").is_some(),
             quit_deadline: None,
+            picked_folder: cxx_qt_lib::QString::default(),
+            picker_error: cxx_qt_lib::QString::default(),
+            picker_open: false,
+            picker_tx,
+            picker_rx,
         }
     }
 }
@@ -274,6 +301,35 @@ impl qobject::AppController {
         }
     }
 
+    /// Apply picker outcomes that arrived since the last poll. The picker
+    /// thread never touches the QObject; results cross through a channel
+    /// and are applied here on the Qt thread.
+    fn drain_picker_results(self: &mut Pin<&mut Self>) {
+        let results: Vec<crate::picker::PickerResult> =
+            self.as_ref().rust().picker_rx.try_iter().collect();
+        if results.is_empty() {
+            return;
+        }
+        let mut picked = None;
+        let mut error = None;
+        for result in results {
+            match result {
+                Ok(Some(path)) => picked = Some(path),
+                Ok(None) => {}
+                Err(message) => error = Some(message),
+            }
+        }
+        self.as_mut().set_picker_open(false);
+        if let Some(path) = picked {
+            self.as_mut()
+                .set_picked_folder(cxx_qt_lib::QString::from(&path));
+        }
+        if let Some(message) = error {
+            self.as_mut()
+                .set_picker_error(cxx_qt_lib::QString::from(&message));
+        }
+    }
+
     fn drain_tray_events(self: &mut Pin<&mut Self>) {
         for ev in tray::drain_events() {
             match ev {
@@ -366,6 +422,7 @@ impl qobject::AppController {
             }
         }
         self.drain_tray_events();
+        self.drain_picker_results();
         // Quit fallback: never hang if the service died or ignored the
         // shutdown request.
         let quit_overdue = {
@@ -391,6 +448,20 @@ impl qobject::AppController {
             local: local.to_string(),
             remote: remote.to_string(),
         });
+    }
+
+    /// Open the OS folder picker (freedesktop portal). One dialog at a
+    /// time; the outcome lands in `pickedFolder`/`pickerError` and is
+    /// drained by `poll_events`.
+    pub fn browse_local_folder(mut self: Pin<&mut Self>) {
+        if self.as_ref().rust().picker_open {
+            return;
+        }
+        self.as_mut().set_picker_open(true);
+        self.as_mut()
+            .set_picker_error(cxx_qt_lib::QString::default());
+        let tx = self.as_ref().rust().picker_tx.clone();
+        crate::picker::spawn(tx);
     }
 
     pub fn sync_now(mut self: Pin<&mut Self>) {

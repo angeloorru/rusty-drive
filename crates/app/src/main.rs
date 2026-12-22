@@ -31,11 +31,31 @@ fn main() {
         }
     }
 
-    // The Breeze Quick Controls style ships broken QML (TypeError spam in
-    // ButtonBackground); Fusion is stable and theme-neutral.
-    // SAFETY: set before any Qt object exists; single-threaded startup.
-    unsafe {
-        std::env::set_var("QT_QUICK_CONTROLS_STYLE", "Fusion");
+    // Native controls where the desktop provides them. On Plasma, pin the
+    // maintained org.kde.desktop style (ships with every Plasma install;
+    // renders buttons through Breeze) so the legacy broken QQC2 Breeze
+    // style is never picked. GNOME resolves its Adwaita style through the
+    // platform theme automatically. Everything else gets Fusion, which is
+    // theme-neutral and follows the system light/dark palette. An explicit
+    // QT_QUICK_CONTROLS_STYLE override always wins.
+    if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let style: Option<&str> = if desktop.contains("KDE") {
+            Some("org.kde.desktop")
+        } else if ["GNOME", "Unity", "Pantheon", "Cinnamon"]
+            .iter()
+            .any(|d| desktop.contains(d))
+        {
+            None // the platform theme picks the native style
+        } else {
+            Some("Fusion")
+        };
+        if let Some(style) = style {
+            // SAFETY: set before any Qt object exists; single-threaded startup.
+            unsafe {
+                std::env::set_var("QT_QUICK_CONTROLS_STYLE", style);
+            }
+        }
     }
 
     // Single instance: the CLI can be driven by exactly one wrapper at a

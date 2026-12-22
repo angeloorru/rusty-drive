@@ -7,6 +7,7 @@ Item {
 
     // The AppController instance is passed in from Main.qml.
     required property var appController
+    required property var theme
     property var appState: ({})
     property var ui: root.appState || ({})
 
@@ -25,7 +26,7 @@ Item {
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            color: "#555"
+            color: theme.muted
             text: qsTr("This app is a graphical interface for the official command-line client. Please install the client first and try again, or point the app at an already installed binary.")
         }
 
@@ -47,7 +48,7 @@ Item {
         Text {
             visible: root.ui.error
             text: root.ui.error || ""
-            color: "#b00020"
+            color: theme.error
             width: parent.width
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter

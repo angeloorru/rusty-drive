@@ -1232,6 +1232,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "fs4",
+ "futures",
  "ksni",
  "notify",
  "rusty-drive-core",

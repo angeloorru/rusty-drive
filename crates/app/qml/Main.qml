@@ -37,6 +37,27 @@ ApplicationWindow {
     // Parsed state shared with the child views, parsed once per update.
     property var appState: ({})
 
+    // Shared palette-aware theme. All colors derive from the active
+    // Fusion palette (which follows the system light/dark preference) so
+    // every view reads correctly in both themes.
+    property QtObject theme: QtObject {
+        readonly property bool dark: Qt.styleHints.colorScheme === Qt.Dark
+        readonly property color text: window.palette.text
+        readonly property color muted: window.palette.placeholderText
+        readonly property color panel: window.palette.window
+        readonly property color card: window.palette.base
+        readonly property color border: Qt.rgba(window.palette.mid.r, window.palette.mid.g,
+                                                window.palette.mid.b, 0.4)
+        readonly property color error: dark ? "#f2b8b5" : "#b3261e"
+        readonly property color ok: dark ? "#a5d6a7" : "#1e7d32"
+        readonly property color warn: dark ? "#e6c35c" : "#8a6d00"
+        readonly property color errorBg: Qt.rgba(error.r, error.g, error.b, 0.12)
+        readonly property color warnBg: Qt.rgba(warn.r, warn.g, warn.b, 0.12)
+        readonly property color accent: window.palette.highlight
+        readonly property color accentBg: Qt.rgba(accent.r, accent.g, accent.b, 0.12)
+        readonly property color hoverBg: Qt.rgba(accent.r, accent.g, accent.b, 0.06)
+    }
+
     onCurrentScreenChanged: setSourceByScreen()
 
     onClosing: (close) => {
@@ -142,6 +163,7 @@ ApplicationWindow {
         CliMissingView {
             appController: controller
             appState: window.appState
+            theme: window.theme
         }
     }
 
@@ -150,6 +172,7 @@ ApplicationWindow {
         KeyringHelpView {
             appController: controller
             appState: window.appState
+            theme: window.theme
         }
     }
 
@@ -158,6 +181,7 @@ ApplicationWindow {
         LoginView {
             appController: controller
             appState: window.appState
+            theme: window.theme
         }
     }
 
@@ -166,6 +190,7 @@ ApplicationWindow {
         DriveView {
             appController: controller
             appState: window.appState
+            theme: window.theme
         }
     }
 }
