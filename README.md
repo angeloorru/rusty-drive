@@ -2,7 +2,7 @@
 
 Sync client for your cloud storage, built in Rust with Qt 6: pick a
 folder on your computer (e.g. `~/Drive`) and it becomes a **two-way synced
-folder**:add, edit, rename, or delete files with Dolphin (or any file
+folder**: add, edit, rename, or delete files with Dolphin (or any file
 manager) and the changes mirror to the cloud; changes from your other
 devices appear in the folder. The app itself lives in the **system tray**,
 showing the official status icons (synchronized / syncing /
@@ -32,7 +32,7 @@ sync engine, the tray indicator, and the GUI.
   - a baseline database prevents echo loops (own uploads are not seen
     as remote changes)
 - **Adaptive polling**: local file events trigger instant (debounced) passes;
-  settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; the settled state re-scans the remote every 2 s (near-realtime remote-change detection).
+  settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; while idle the polling backs off from 10 s to 5 min, doubling after each clean pass and resetting on local events.
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
 
@@ -101,7 +101,7 @@ app's login screen.
 Tests (offline, no account needed):
 
 ```sh
-cargo test --workspace
+cargo test --workspace --features rusty-drive-core/test-support
 ```
 
 Real-account integration tests (require the CLI and a session):
@@ -122,7 +122,7 @@ RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --n
 | `~/.local/state/rusty-drive/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
 | `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
 | `~/.local/state/rusty-drive/pairs/<hash>/quarantine/` | Fallback trash, used only when the system (XDG) trash is unavailable |
-| `~/.cache/rusty-drive/` | Qt QML disk cache (compiled QML; safe to delete) |
+| `~/.cache/rustydrive/rusty-drive/qmlcache/` | Qt QML disk cache (compiled QML; safe to delete) |
 | `$XDG_RUNTIME_DIR/rusty-drive.lock` | Single-instance lock (advisory; auto-released when the app exits) |
 | `~/.local/state/rusty-drivestaterc` | KDE file-dialog state ("recent folders"): written by KDE's platform plugin with its own naming quirk; harmless |
 
@@ -150,7 +150,7 @@ proton-drive auth logout
 # 3. Remove everything the app created:
 rm -rf ~/.config/rusty-drive \
        ~/.local/state/rusty-drive \
-       ~/.cache/rusty-drive
+       ~/.cache/rustydrive
 rm -f  ~/.config/autostart/rusty-drive.desktop \
        ~/.local/state/rusty-drivestaterc \
        ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rusty-drive.lock
@@ -210,10 +210,10 @@ The tray indicator is pure Rust: it speaks the StatusNotifierItem
 protocol over DBus directly (`ksni`, which shares the project's zbus
 dependency). Left click activates the window, right click serves a DBus
 menu (Show window / Open synced folder / Sync now / Quit), the icon set
-is decoded in Rust from the bundled `.ico` files (the dark variants for
-Offline and Paused follow the freedesktop color-scheme portal, with a
-kdeglobals fallback), and sync errors raise a standard freedesktop
-notification.
+is decoded in Rust from the bundled `.ico` files (the dark Offline
+variant follows the freedesktop color-scheme portal, cached and
+refreshed off the UI thread, with a kdeglobals fallback), and sync
+errors raise a standard freedesktop notification.
 
 Two consequences to know:
 
