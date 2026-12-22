@@ -14,7 +14,8 @@ use super::Internal;
 /// Progress messages from the login task to the service actor. Every
 /// message carries the attempt generation so stale tasks are ignored.
 #[derive(Debug)]
-pub(super) enum LoginEvent {
+#[doc(hidden)]
+pub enum LoginEvent {
     Url { id: u64, url: String },
     Failed { id: u64, message: String },
     TimedOut { id: u64 },

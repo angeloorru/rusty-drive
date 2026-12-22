@@ -1,16 +1,22 @@
 use std::time::Duration;
 
-use rusty_drive_sync::engine::Outcome;
-use tokio::sync::mpsc;
+use rusty_drive::service::login::LoginEvent;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use super::login::LoginEvent;
-use super::sync::{
+use crossbeam_channel::{Receiver, unbounded};
+use rusty_drive::service::Internal;
+use rusty_drive::service::sync::{
     ACTIVE_INTERVAL, IDLE_INTERVAL, IDLE_MAX_INTERVAL, OFFLINE_INTERVAL, SETTLE_INTERVAL,
     SyncUpdate, next_idle_interval, pass_outcome, pass_start_update, sync_loop,
 };
-use super::*;
-use crate::uistate::{Screen, SyncPhase, SyncStatus, UiState};
-use crate::url::{file_url_to_path, percent_decode};
+use rusty_drive::service::*;
+use rusty_drive::settings::Settings;
+use rusty_drive::uistate::{Screen, SyncPhase, SyncStatus, UiState};
+use rusty_drive::url::{file_url_to_path, percent_decode};
+use rusty_drive_core::{RemotePath, SubprocessCli};
+use rusty_drive_sync::engine::Outcome;
+use tokio::sync::mpsc;
 
 #[test]
 fn file_url_decodes_percent_escapes() {
@@ -72,7 +78,7 @@ fn pass_outcome_maps_offline_and_error() {
     assert_eq!(update.status, SyncStatus::Running);
     assert_eq!(
         update.detail.as_deref(),
-        Some(crate::uistate::UP_TO_DATE_DETAIL)
+        Some(rusty_drive::uistate::UP_TO_DATE_DETAIL)
     );
     assert!(update.settled);
     assert_eq!(delay, IDLE_INTERVAL);
@@ -146,7 +152,7 @@ fn pass_start_update_distinguishes_hint_wakes() {
     assert_eq!(update.phase, Some(SyncPhase::Apply));
     assert_eq!(
         update.detail.as_deref(),
-        Some(crate::uistate::SYNCING_DETAIL),
+        Some(rusty_drive::uistate::SYNCING_DETAIL),
         "a local change shows the synchronizing icon right away"
     );
 
@@ -155,7 +161,7 @@ fn pass_start_update_distinguishes_hint_wakes() {
     assert_eq!(update.phase, Some(SyncPhase::Scan));
     assert_eq!(
         update.detail.as_deref(),
-        Some(crate::uistate::SCANNING_DETAIL),
+        Some(rusty_drive::uistate::SCANNING_DETAIL),
         "a poll scan stays invisible until it applies something"
     );
 }
@@ -273,7 +279,7 @@ async fn initialize_reaches_drive_with_mock_cli() {
     let temp = tempfile::tempdir().unwrap();
     let env = base_env(&temp);
     // A configured pair: initialize() starts the sync loop on success.
-    crate::settings::save(&Settings {
+    rusty_drive::settings::save(&Settings {
         cli_path: None,
         local_root: Some(temp.path().join("root").display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -291,11 +297,11 @@ async fn initialize_reaches_drive_with_mock_cli() {
     assert!(!state.cli_untested);
     assert_eq!(
         state.cli_freshness,
-        Some(crate::version::CliFreshness::Current)
+        Some(rusty_drive::version::CliFreshness::Current)
     );
     assert_eq!(
         state.cli_tested.as_deref(),
-        Some(crate::version::CLI_TESTED_VERSION)
+        Some(rusty_drive::version::CLI_TESTED_VERSION)
     );
     assert_eq!(
         state.sync.as_ref().map(|s| s.status),
@@ -318,7 +324,7 @@ async fn initialize_reports_outdated_cli() {
     assert!(state.cli_untested, "0.8.x was never probed");
     assert_eq!(
         state.cli_freshness,
-        Some(crate::version::CliFreshness::Outdated)
+        Some(rusty_drive::version::CliFreshness::Outdated)
     );
 }
 
@@ -337,7 +343,7 @@ async fn initialize_reports_newer_untested_cli() {
     assert!(state.cli_untested, "0.10.x is outside the probed range");
     assert_eq!(
         state.cli_freshness,
-        Some(crate::version::CliFreshness::Newer)
+        Some(rusty_drive::version::CliFreshness::Newer)
     );
 }
 
@@ -382,7 +388,7 @@ async fn begin_login_and_login_task_reach_drive() {
     // must run the authenticated setup (autostart probe + sync loop).
     let local = temp.path().join("root");
     std::fs::create_dir_all(&local).unwrap();
-    crate::settings::save(&Settings {
+    rusty_drive::settings::save(&Settings {
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -534,12 +540,12 @@ async fn logout_resets_session_and_preserves_cli_fields() {
     assert_eq!(state.screen, Screen::Login);
     assert_eq!(
         state.cli_freshness,
-        Some(crate::version::CliFreshness::Outdated),
+        Some(rusty_drive::version::CliFreshness::Outdated),
         "CLI probe fields survive logout"
     );
     assert_eq!(
         state.cli_tested.as_deref(),
-        Some(crate::version::CLI_TESTED_VERSION)
+        Some(rusty_drive::version::CLI_TESTED_VERSION)
     );
     assert!(state.sync.is_none(), "logout publishes without sync state");
 }
@@ -571,7 +577,7 @@ async fn set_pair_starts_sync_and_rejects_bad_remote() {
     assert_eq!(svc.sync.remote_root.as_deref(), Some("/my-files"));
     assert_eq!(svc.settings.local_root.as_deref(), Some(local_key.as_str()));
     assert_eq!(svc.settings.remote_root.as_deref(), Some("/my-files"));
-    let saved = crate::settings::load();
+    let saved = rusty_drive::settings::load();
     assert_eq!(saved.local_root.as_deref(), Some(local_key.as_str()));
     assert_eq!(saved.remote_root.as_deref(), Some("/my-files"));
     let state = last_state(&evt_rx);
@@ -704,7 +710,7 @@ fn login_reset_state_preserves_cli_fields() {
         cli_version: Some("cli-drive@0.8.0+1".into()),
         cli_untested: false,
         cli_tested: Some("0.9.0".into()),
-        cli_freshness: Some(crate::version::CliFreshness::Outdated),
+        cli_freshness: Some(rusty_drive::version::CliFreshness::Outdated),
         busy: true,
         ..Default::default()
     };
@@ -754,7 +760,7 @@ async fn service_actor_spawns_runs_and_shuts_down() {
     let mut env = base_env(&temp);
     env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
-    let handle = super::spawn();
+    let handle = rusty_drive::service::spawn();
     handle.send(Command::Initialize);
     // The actor applies the command and publishes states.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -818,6 +824,6 @@ async fn set_cli_path_saves_and_reinitializes() {
     );
     assert_eq!(
         service.state.cli_freshness,
-        Some(crate::version::CliFreshness::Current)
+        Some(rusty_drive::version::CliFreshness::Current)
     );
 }

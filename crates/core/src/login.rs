@@ -20,20 +20,24 @@ use crate::subprocess::{
 
 /// Capped stderr accumulator: keeps at most the trailing bytes needed for
 /// `cap_chars` characters (UTF-8 uses at most 4 bytes per character).
-struct StderrBuf {
-    buf: VecDeque<u8>,
+#[doc(hidden)]
+pub struct StderrBuf {
+    #[doc(hidden)]
+    pub buf: VecDeque<u8>,
     cap_chars: usize,
 }
 
 impl StderrBuf {
-    fn new(stderr_cap: usize) -> Self {
+    #[doc(hidden)]
+    pub fn new(stderr_cap: usize) -> Self {
         Self {
             buf: VecDeque::new(),
             cap_chars: stderr_cap.max(512),
         }
     }
 
-    fn push(&mut self, chunk: &[u8]) {
+    #[doc(hidden)]
+    pub fn push(&mut self, chunk: &[u8]) {
         self.buf.extend(chunk);
         let max_bytes = self.cap_chars.saturating_mul(4);
         while self.buf.len() > max_bytes {
@@ -41,7 +45,8 @@ impl StderrBuf {
         }
     }
 
-    fn tail(&mut self) -> String {
+    #[doc(hidden)]
+    pub fn tail(&mut self) -> String {
         let bytes = self.buf.make_contiguous();
         let s = String::from_utf8_lossy(bytes);
         tail_chars(&s, self.cap_chars)
@@ -79,7 +84,8 @@ impl LoginAttempt {
 
     /// A completed, successful attempt (for `InMemoryCli` and tests).
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fake() -> Self {
+    #[doc(hidden)]
+    pub fn fake() -> Self {
         Self {
             child: None,
             lines: None,
@@ -273,7 +279,8 @@ pub struct LoginExit {
 /// Extract a sign-in URL from one stdout line: prefer a JSON field
 /// (`signInUrl` and common aliases), fall back to the first `https://`
 /// token in the raw text.
-fn extract_sign_in_url(line: &str) -> Option<String> {
+#[doc(hidden)]
+pub fn extract_sign_in_url(line: &str) -> Option<String> {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
         if let Some(url) = crate::parse::opt_str(&v, &["signInUrl", "url", "verificationUrl"]) {
             let url = url.trim();
@@ -296,56 +303,5 @@ fn raw_https_token(line: &str) -> Option<String> {
         Some(url.to_owned())
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_url_from_json_and_raw_lines() {
-        assert_eq!(
-            extract_sign_in_url(r#"{"signInUrl":"https://account.proton.me/login?x=1"}"#),
-            Some("https://account.proton.me/login?x=1".into())
-        );
-        assert_eq!(
-            extract_sign_in_url("Visit https://account.proton.me/a?b=1 to continue"),
-            Some("https://account.proton.me/a?b=1".into())
-        );
-        assert_eq!(extract_sign_in_url("no url here"), None);
-        // Non-https URLs are rejected.
-        assert_eq!(
-            extract_sign_in_url(r#"{"url":"http://insecure.example.com"}"#),
-            None
-        );
-        // Null or wrong-typed aliases fall through to later ones.
-        assert_eq!(
-            extract_sign_in_url(
-                r#"{"signInUrl":null,"url":"https://account.proton.me/login?x=2"}"#
-            ),
-            Some("https://account.proton.me/login?x=2".into())
-        );
-    }
-
-    #[test]
-    fn stderr_buffer_is_bounded_and_keeps_tail() {
-        let mut buf = StderrBuf::new(512);
-        buf.push(&vec![b'a'; 100_000]);
-        assert_eq!(buf.buf.len(), 512 * 4);
-        assert_eq!(buf.tail().chars().count(), 512);
-        let mut small = StderrBuf::new(0);
-        small.push(b"hello");
-        assert_eq!(small.tail(), "hello");
-    }
-
-    #[tokio::test]
-    async fn fake_attempt_behaves_completed() {
-        let mut attempt = LoginAttempt::fake();
-        assert!(!attempt.is_running());
-        assert_eq!(attempt.wait_for_sign_in_url().await.unwrap(), None);
-        attempt.cancel(); // no-op, must not panic
-        let exit = attempt.wait_exit().await.unwrap();
-        assert!(exit.success);
     }
 }

@@ -90,7 +90,8 @@ impl SpawnMode {
 /// CLI env overrides are forwarded with `--env=KEY=VALUE`: flatpak-spawn
 /// does not inherit the sandbox environment, while the host process keeps
 /// the host's DBUS/HOME/PATH/keyring/network.
-pub(crate) fn command_line(
+#[doc(hidden)]
+pub fn command_line(
     mode: SpawnMode,
     path: &Path,
     argv: &[OsString],
@@ -351,7 +352,8 @@ impl DriveCli for SubprocessCli {
 }
 
 /// Validate the documented per-item `{"uid", "ok"}` result array.
-fn check_uid_results(v: &serde_json::Value) -> Result<()> {
+#[doc(hidden)]
+pub fn check_uid_results(v: &serde_json::Value) -> Result<()> {
     let results = parse::uid_results(v)?;
     if let Some((uid, _)) = results.iter().find(|(_, ok)| !ok) {
         return Err(Error::Other(format!("CLI reported failure for node {uid}")));
@@ -448,7 +450,8 @@ async fn read_limited<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Result
 }
 
 /// Last `max` characters of a string, for error messages.
-pub(crate) fn tail_chars(s: &str, max: usize) -> String {
+#[doc(hidden)]
+pub fn tail_chars(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
@@ -459,98 +462,7 @@ pub(crate) fn tail_chars(s: &str, max: usize) -> String {
 }
 
 /// Last `max` characters of lossy-decoded output, for error messages.
-fn tail_text(bytes: &[u8], max: usize) -> String {
+#[doc(hidden)]
+pub fn tail_text(bytes: &[u8], max: usize) -> String {
     tail_chars(&String::from_utf8_lossy(bytes), max)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tail_takes_last_characters() {
-        let s = tail_text(b"1234567890", 4);
-        assert_eq!(s, "7890");
-        let s2 = tail_text(b"ab", 4);
-        assert_eq!(s2, "ab");
-        assert_eq!(tail_chars("héllo", 3), "llo");
-        assert_eq!(tail_chars("abc", 0), "");
-    }
-
-    #[test]
-    fn uid_results_failure_is_an_error() {
-        let ok: serde_json::Value = serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
-        assert!(check_uid_results(&ok).is_ok());
-        let partial: serde_json::Value =
-            serde_json::from_str(r#"[{"uid":"u1","ok":true},{"uid":"u2","ok":false}]"#).unwrap();
-        let err = check_uid_results(&partial).unwrap_err();
-        assert!(err.to_string().contains("u2"), "{err}");
-    }
-
-    #[test]
-    fn command_line_direct_keeps_program_and_argv() {
-        let argv: Vec<OsString> = vec!["filesystem".into(), "list".into(), "--json".into()];
-        let (program, args) = command_line(
-            SpawnMode::Direct,
-            Path::new("/usr/bin/proton-drive"),
-            &argv,
-            &CliEnv::default(),
-        );
-        assert_eq!(program, OsString::from("/usr/bin/proton-drive"));
-        assert_eq!(args, argv);
-    }
-
-    #[test]
-    fn command_line_flatpak_host_forwards_env() {
-        let env = CliEnv {
-            credentials_store: Some("pass".into()),
-            cache_dir: Some(PathBuf::from("/cache/x")),
-            log_level: Some("debug".into()),
-            extra_env: vec![("RD_MOCK_SCENARIO".into(), "drive".into())],
-        };
-        let argv: Vec<OsString> = vec!["filesystem".into(), "info".into()];
-        let (program, args) = command_line(
-            SpawnMode::FlatpakHost,
-            Path::new("/usr/bin/proton-drive"),
-            &argv,
-            &env,
-        );
-        assert_eq!(program, OsString::from("flatpak-spawn"));
-        let expect: Vec<OsString> = vec![
-            "--host".into(),
-            "--env=PROTON_DRIVE_CREDENTIALS_STORE=pass".into(),
-            "--env=PROTON_DRIVE_CACHE_DIR=/cache/x".into(),
-            "--env=PROTON_DRIVE_LOG_LEVEL=debug".into(),
-            "--env=RD_MOCK_SCENARIO=drive".into(),
-            "/usr/bin/proton-drive".into(),
-            "filesystem".into(),
-            "info".into(),
-        ];
-        assert_eq!(args, expect);
-    }
-
-    #[test]
-    fn spawn_mode_detects_flatpak_env() {
-        // Serialize: env is process-global and other tests run in parallel.
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = LOCK.lock().unwrap();
-        // SAFETY: guarded by LOCK; single mutation at a time.
-        let old = std::env::var_os("FLATPAK_ID");
-        unsafe { std::env::remove_var("FLATPAK_ID") };
-        assert_eq!(SpawnMode::detect(), SpawnMode::Direct);
-        unsafe { std::env::set_var("FLATPAK_ID", "io.github.angeloorru.rusty-drive") };
-        assert_eq!(SpawnMode::detect(), SpawnMode::FlatpakHost);
-        match old {
-            Some(v) => unsafe { std::env::set_var("FLATPAK_ID", v) },
-            None => unsafe { std::env::remove_var("FLATPAK_ID") },
-        }
-    }
-
-    #[test]
-    fn with_spawn_mode_overrides_detection() {
-        let cli = SubprocessCli::new(PathBuf::from("/usr/bin/env"));
-        assert_eq!(cli.spawn_mode(), SpawnMode::detect());
-        let cli = cli.with_spawn_mode(SpawnMode::FlatpakHost);
-        assert_eq!(cli.spawn_mode(), SpawnMode::FlatpakHost);
-    }
 }

@@ -19,7 +19,8 @@ use crate::uistate::{SyncPhase, SyncStatus};
 
 /// Status update from the sync loop.
 #[derive(Debug, Clone)]
-pub(super) struct SyncUpdate {
+#[doc(hidden)]
+pub struct SyncUpdate {
     pub status: SyncStatus,
     pub phase: Option<SyncPhase>,
     pub detail: Option<String>,
@@ -30,7 +31,8 @@ pub(super) struct SyncUpdate {
 }
 
 impl SyncUpdate {
-    pub(super) fn new(status: SyncStatus, detail: impl Into<String>, settled: bool) -> Self {
+    #[doc(hidden)]
+    pub fn new(status: SyncStatus, detail: impl Into<String>, settled: bool) -> Self {
         Self {
             status,
             phase: None,
@@ -46,23 +48,29 @@ impl SyncUpdate {
 }
 
 /// Adaptive polling delays.
-pub(super) const ACTIVE_INTERVAL: Duration = Duration::from_secs(30);
+#[doc(hidden)]
+pub const ACTIVE_INTERVAL: Duration = Duration::from_secs(30);
 /// First settled idle poll interval. Clean idle passes double this up to
 /// IDLE_MAX_INTERVAL: remote-side changes are only detected by polling
 /// (no push API), so an idle app settles into one remote listing every
 /// 5 minutes instead of spawning the CLI every couple of seconds.
-pub(super) const IDLE_INTERVAL: Duration = Duration::from_secs(10);
+#[doc(hidden)]
+pub const IDLE_INTERVAL: Duration = Duration::from_secs(10);
 /// Cap for the idle polling backoff.
-pub(super) const IDLE_MAX_INTERVAL: Duration = Duration::from_secs(300);
+#[doc(hidden)]
+pub const IDLE_MAX_INTERVAL: Duration = Duration::from_secs(300);
 /// After an applied pass: wait briefly for the debounced watcher echo of
 /// writes (1 s quiet period), then run one confirm pass that
 /// flips the tray back to "synchronized" as soon as the state settles.
-pub(super) const SETTLE_INTERVAL: Duration = Duration::from_secs(2);
+#[doc(hidden)]
+pub const SETTLE_INTERVAL: Duration = Duration::from_secs(2);
 /// Offline retries: frequent enough to recover promptly, gentle enough
 /// not to hammer an unreachable network.
-pub(super) const OFFLINE_INTERVAL: Duration = Duration::from_secs(60);
+#[doc(hidden)]
+pub const OFFLINE_INTERVAL: Duration = Duration::from_secs(60);
 
-pub(super) fn next_idle_interval(current: Duration) -> Duration {
+#[doc(hidden)]
+pub fn next_idle_interval(current: Duration) -> Duration {
     (current * 2).min(IDLE_MAX_INTERVAL)
 }
 
@@ -70,7 +78,8 @@ pub(super) fn next_idle_interval(current: Duration) -> Duration {
 /// (watcher hint or manual "Sync now"): shows the synchronizing icon
 /// immediately. Timer-driven poll scans do not send a start update so
 /// idle polling stays invisible.
-pub(super) fn pass_start_update(hint_wake: bool) -> SyncUpdate {
+#[doc(hidden)]
+pub fn pass_start_update(hint_wake: bool) -> SyncUpdate {
     if hint_wake {
         SyncUpdate::new(SyncStatus::Syncing, crate::uistate::SYNCING_DETAIL, false)
             .with_phase(SyncPhase::Apply)
@@ -83,7 +92,8 @@ pub(super) fn pass_start_update(hint_wake: bool) -> SyncUpdate {
 /// Next polling delay + status update for one finished pass. Offline-class
 /// failures (engine `Outcome::Offline`, or an offline error from the apply
 /// phase) report status "offline" instead of "error".
-pub(super) fn pass_outcome(
+#[doc(hidden)]
+pub fn pass_outcome(
     result: rusty_drive_sync::Result<Outcome>,
     idle_delay: Duration,
 ) -> (Duration, SyncUpdate) {
@@ -165,7 +175,8 @@ pub(super) fn pass_outcome(
 /// The sync loop: reconciliation passes on an adaptive timer, on watcher
 /// hints (local file events), and on manual "Sync now" requests. One pass
 /// at a time; failures are reported and retried on the next tick.
-pub(super) async fn sync_loop(
+#[doc(hidden)]
+pub async fn sync_loop(
     cli: Arc<SubprocessCli>,
     local_root: PathBuf,
     remote_root: RemotePath,

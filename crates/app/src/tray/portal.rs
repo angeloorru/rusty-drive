@@ -20,7 +20,8 @@ pub fn kdeglobals_dark_in(config_dir: &std::path::Path) -> bool {
 
 /// portal `color-scheme` value to dark preference: 0 = no preference,
 /// 1 = prefer dark, 2 = prefer light, anything else = no preference.
-fn classify(value: u32) -> Option<bool> {
+#[doc(hidden)]
+pub fn classify(value: u32) -> Option<bool> {
     match value {
         1 => Some(true),
         2 => Some(false),
@@ -54,7 +55,8 @@ fn portal_dark() -> Option<bool> {
 /// Parse a kdeglobals INI text: the `[Colors:Window]` section's
 /// `BackgroundNormal` key ("r,g,b" or "#rrggbb") classified by
 /// luminance, with dark meaning under 128.
-fn luminance_classify(text: &str) -> Option<bool> {
+#[doc(hidden)]
+pub fn luminance_classify(text: &str) -> Option<bool> {
     let mut in_window_section = false;
     for line in text.lines() {
         let line = line.trim();
@@ -86,75 +88,4 @@ fn parse_rgb(value: &str) -> Option<(u8, u8, u8)> {
     let g = parts.next()?.trim().parse().ok()?;
     let b = parts.next()?.trim().parse().ok()?;
     Some((r, g, b))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn color_scheme_preference_maps_to_dark() {
-        assert_eq!(classify(0), None);
-        assert_eq!(classify(1), Some(true));
-        assert_eq!(classify(2), Some(false));
-        assert_eq!(classify(3), None);
-    }
-
-    #[test]
-    fn kdeglobals_background_luminance_classifies_dark_and_light() {
-        let dark = "\
-[General]\nColorScheme=BreezeDark\n\n[Colors:Window]\nBackgroundNormal=37,38,44\n";
-        assert_eq!(luminance_classify(dark), Some(true));
-
-        let light = "\
-[Colors:Window]\nBackgroundNormal=239,240,241\n";
-        assert_eq!(luminance_classify(light), Some(false));
-
-        let hex = "[Colors:Window]\nBackgroundNormal=#303036\n";
-        assert_eq!(luminance_classify(hex), Some(true));
-
-        assert_eq!(
-            luminance_classify("[Colors:View]\nBackgroundNormal=1,1,1\n"),
-            None
-        );
-        assert_eq!(
-            luminance_classify("[Colors:Window]\nForegroundNormal=1,1,1\n"),
-            None
-        );
-        assert_eq!(
-            luminance_classify("[Colors:Window]\nBackgroundNormal=bogus\n"),
-            None
-        );
-        assert_eq!(
-            luminance_classify("[Colors:Window]\nBackgroundNormal=9999,9999,9999\n"),
-            None
-        );
-    }
-}
-
-#[cfg(test)]
-mod more_tests {
-    use super::*;
-
-    #[test]
-    fn kdeglobals_dark_in_classifies_temp_config() {
-        let temp = tempfile::tempdir().unwrap();
-        // Dark scheme.
-        std::fs::write(
-            temp.path().join("kdeglobals"),
-            "[Colors:Window]\nBackgroundNormal=37,38,44\n",
-        )
-        .unwrap();
-        assert!(kdeglobals_dark_in(temp.path()));
-        // Light scheme.
-        std::fs::write(
-            temp.path().join("kdeglobals"),
-            "[Colors:Window]\nBackgroundNormal=239,240,241\n",
-        )
-        .unwrap();
-        assert!(!kdeglobals_dark_in(temp.path()));
-        // Missing file: light by default.
-        std::fs::remove_file(temp.path().join("kdeglobals")).unwrap();
-        assert!(!kdeglobals_dark_in(temp.path()));
-    }
 }

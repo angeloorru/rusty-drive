@@ -16,8 +16,10 @@ use rusty_drive_sync::state::StateDb;
 use crate::settings::Settings;
 use crate::uistate::{Screen, SyncState, SyncStatus, UiState};
 
-mod login;
-mod sync;
+#[doc(hidden)]
+pub mod login;
+#[doc(hidden)]
+pub mod sync;
 
 use login::LoginEvent;
 use sync::SyncUpdate;
@@ -53,7 +55,8 @@ pub enum Event {
 /// Internal messages routed back into the service actor from the sync
 /// loop and the login task.
 #[derive(Debug)]
-enum Internal {
+#[doc(hidden)]
+pub enum Internal {
     Sync(SyncUpdate),
     Login(LoginEvent),
 }
@@ -63,7 +66,8 @@ enum Internal {
 pub struct ServiceHandle {
     tx: Sender<Command>,
     rx: Arc<Mutex<Receiver<Event>>>,
-    wake: Arc<Mutex<Option<WakeFn>>>,
+    #[doc(hidden)]
+    pub wake: Arc<Mutex<Option<WakeFn>>>,
 }
 
 impl ServiceHandle {
@@ -143,33 +147,48 @@ async fn run_loop(
     debug!("service loop ended");
 }
 
-struct Service {
-    evt_tx: Sender<Event>,
+#[doc(hidden)]
+pub struct Service {
+    #[doc(hidden)]
+    pub evt_tx: Sender<Event>,
     /// Internal channel back into the run loop for sync/login updates.
-    internal_tx: Sender<Internal>,
+    #[doc(hidden)]
+    pub internal_tx: Sender<Internal>,
     /// Optional UI-thread wake callback (no-op in direct tests).
-    wake: Arc<Mutex<Option<WakeFn>>>,
-    settings: Settings,
-    cli: Option<Arc<SubprocessCli>>,
+    #[doc(hidden)]
+    pub wake: Arc<Mutex<Option<WakeFn>>>,
+    #[doc(hidden)]
+    pub settings: Settings,
+    #[doc(hidden)]
+    pub cli: Option<Arc<SubprocessCli>>,
     /// Cancel signal for the running login task, if any.
-    login_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    #[doc(hidden)]
+    pub login_cancel: Option<tokio::sync::watch::Sender<bool>>,
     /// Generation of the current login attempt; events from older
     /// generations are ignored.
-    login_gen: u64,
-    state: UiState,
+    #[doc(hidden)]
+    pub login_gen: u64,
+    #[doc(hidden)]
+    pub state: UiState,
     /// Last state actually sent to the UI (for change detection).
-    last_published: Option<UiState>,
-    sync: SyncState,
+    #[doc(hidden)]
+    pub last_published: Option<UiState>,
+    #[doc(hidden)]
+    pub sync: SyncState,
     /// Thread handle of the running sync loop (if any).
-    sync_loop: Option<std::thread::JoinHandle<()>>,
+    #[doc(hidden)]
+    pub sync_loop: Option<std::thread::JoinHandle<()>>,
     /// Hints channel into the sync loop (watcher events / manual sync).
-    sync_hints: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    #[doc(hidden)]
+    pub sync_hints: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     /// Shutdown signal for the sync loop.
-    sync_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    #[doc(hidden)]
+    pub sync_shutdown: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Service {
-    fn new(evt_tx: Sender<Event>, internal_tx: Sender<Internal>) -> Self {
+    #[doc(hidden)]
+    pub fn new(evt_tx: Sender<Event>, internal_tx: Sender<Internal>) -> Self {
         Self {
             evt_tx,
             internal_tx,
@@ -187,7 +206,8 @@ impl Service {
         }
     }
 
-    async fn apply_internal(&mut self, msg: Internal) {
+    #[doc(hidden)]
+    pub async fn apply_internal(&mut self, msg: Internal) {
         match msg {
             Internal::Sync(update) => self.apply_sync_update(update),
             Internal::Login(event) => self.apply_login_event(event).await,
@@ -195,7 +215,8 @@ impl Service {
     }
 
     /// Apply a sync status update and republish.
-    fn apply_sync_update(&mut self, update: SyncUpdate) {
+    #[doc(hidden)]
+    pub fn apply_sync_update(&mut self, update: SyncUpdate) {
         self.sync.status = update.status;
         self.sync.phase = update.phase;
         self.sync.last_result = update.detail;
@@ -203,7 +224,8 @@ impl Service {
         self.publish_current();
     }
 
-    async fn apply_login_event(&mut self, event: LoginEvent) {
+    #[doc(hidden)]
+    pub async fn apply_login_event(&mut self, event: LoginEvent) {
         if event.id() != self.login_gen {
             debug!(
                 id = event.id(),
@@ -253,19 +275,22 @@ impl Service {
     }
 
     /// Publish the current [`UiState`] with the live sync state attached.
-    fn publish_current(&mut self) {
+    #[doc(hidden)]
+    pub fn publish_current(&mut self) {
         let mut state = self.state.clone();
         state.sync = Some(self.sync.clone());
         self.publish(state);
     }
 
-    fn set_error(&mut self, message: impl Into<String>) {
+    #[doc(hidden)]
+    pub fn set_error(&mut self, message: impl Into<String>) {
         self.state.error = Some(message.into());
         self.publish_current();
     }
 
     /// Handle one command; returns false when the actor should stop.
-    async fn handle(&mut self, cmd: Command) -> bool {
+    #[doc(hidden)]
+    pub async fn handle(&mut self, cmd: Command) -> bool {
         match cmd {
             Command::Initialize => self.initialize().await,
             Command::BeginLogin => self.begin_login().await,
@@ -303,7 +328,8 @@ impl Service {
 
     // ---- startup / login ----
 
-    async fn initialize(&mut self) {
+    #[doc(hidden)]
+    pub async fn initialize(&mut self) {
         self.stop_sync_loop().await;
         self.cli = None;
         self.sync = SyncState::default();
@@ -434,7 +460,8 @@ impl Service {
         self.publish_current();
     }
 
-    async fn begin_login(&mut self) {
+    #[doc(hidden)]
+    pub async fn begin_login(&mut self) {
         // Cancel and invalidate any previous attempt before starting a new
         // one.
         if let Some(tx) = self.login_cancel.take() {
@@ -485,7 +512,8 @@ impl Service {
         ));
     }
 
-    fn cancel_login(&mut self) {
+    #[doc(hidden)]
+    pub fn cancel_login(&mut self) {
         if let Some(tx) = self.login_cancel.take() {
             let _ = tx.send(true);
             self.login_gen = self.login_gen.wrapping_add(1);
@@ -495,7 +523,8 @@ impl Service {
         self.publish(state);
     }
 
-    async fn logout(&mut self) {
+    #[doc(hidden)]
+    pub async fn logout(&mut self) {
         if let Some(cli) = self.cli.clone() {
             if let Err(e) = cli.logout().await {
                 warn!(error = %e, "logout");
@@ -508,7 +537,8 @@ impl Service {
 
     // ---- sync engine lifecycle ----
 
-    async fn set_pair(&mut self, local: &str, remote: &str) {
+    #[doc(hidden)]
+    pub async fn set_pair(&mut self, local: &str, remote: &str) {
         // The setup UI passes a plain path, but accept file:// URLs too
         // (older UI builds sent the raw folder-dialog URL). Normalize once
         // and use the normalized values for settings, pair hashing, and
@@ -631,7 +661,8 @@ impl Service {
         self.publish_current();
     }
 
-    async fn stop_sync_loop(&mut self) {
+    #[doc(hidden)]
+    pub async fn stop_sync_loop(&mut self) {
         if let Some(shutdown) = self.sync_shutdown.take() {
             let _ = shutdown.send(true);
         }
@@ -650,7 +681,8 @@ impl Service {
     }
 
     /// Write or remove the XDG autostart entry (start minimized at login).
-    fn set_autostart(&mut self, enabled: bool) {
+    #[doc(hidden)]
+    pub fn set_autostart(&mut self, enabled: bool) {
         let entry = crate::xdg::autostart_entry();
         let result = if enabled {
             let exe = std::env::current_exe()
@@ -717,7 +749,8 @@ fn reset_pair_state(local: &str, remote: &str) -> Result<(), String> {
 /// The state published after logout: back to the login screen, keeping
 /// the CLI probe fields (version, untested flag, freshness), which are
 /// about the binary, not the session.
-fn login_reset_state(current: &UiState) -> UiState {
+#[doc(hidden)]
+pub fn login_reset_state(current: &UiState) -> UiState {
     UiState {
         screen: Screen::Login,
         cli_version: current.cli_version.clone(),
@@ -731,9 +764,7 @@ fn login_reset_state(current: &UiState) -> UiState {
 /// Whether the Secret Service keyring probe should run. Inside Flatpak
 /// the host CLI owns the keyring, so probing the sandbox bus would
 /// wrongly report it missing.
-fn keyring_probe_needed(in_flatpak: bool, cred_store_set: bool) -> bool {
+#[doc(hidden)]
+pub fn keyring_probe_needed(in_flatpak: bool, cred_store_set: bool) -> bool {
     !in_flatpak && !cred_store_set
 }
-
-#[cfg(test)]
-mod tests;
