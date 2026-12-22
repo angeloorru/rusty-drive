@@ -1,6 +1,6 @@
 name: CLI update check
 
-# Proton's official CLI has no self-update and no announcement channel.
+# The official CLI has no self-update and no announcement channel.
 # Its releases manifest (https://proton.me/download/drive/cli/version.json)
 # is the machine-readable source of truth. This job polls it weekly and
 # opens an issue when the Stable version differs from the version this
@@ -75,16 +75,16 @@ jobs:
             exit 0
           fi
           gh label create cli-update --color 1d76db \
-            --description "Official Proton Drive CLI release needs evaluation" 2>/dev/null || true
+            --description "Official CLI release needs evaluation" 2>/dev/null || true
           gh issue create --title "Official CLI $NEW released (tested: $TESTED)" --label cli-update --body "$(cat <<EOF
-          Proton published official CLI **$NEW** on $RELDATE.
+          A new official CLI version **$NEW** was released on $RELDATE.
           Tested version in cli-tested.txt: **$TESTED**
           Binary: $URL
 
           Checklist:
           - [ ] Download the binary, verify its SHA-512, run \`scripts/verify-cli.sh\`
           - [ ] Probe the command surface / JSON shapes; update \`docs/cli-surface.md\`
-          - [ ] Run the ignored real-CLI tests (\`PDW_REAL_CLI=1 cargo test ... -- --ignored\`)
+          - [ ] Run the ignored real-CLI tests (\`RD_REAL_CLI=1 cargo test ... -- --ignored\`)
           - [ ] Bump \`cli-tested.txt\` (and the \`known\` range in \`crates/core/src/surface.rs\` for a new minor/major)
           - [ ] Release
           EOF

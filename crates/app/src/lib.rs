@@ -1,4 +1,4 @@
-//! Qt GUI application for Proton Drive sync.
+//! Qt GUI application for Rusty Drive sync.
 //!
 //! The CXX-Qt bridge (`cxxqt_object`), the background service, and the UI
 //! state live in this library target so the generated QML plugin, qrc

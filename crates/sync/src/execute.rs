@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use proton_drive_core::{
+use rusty_drive_core::{
     DownloadFileStrategy, DownloadFolderStrategy, DownloadOpts, DriveCli, RemotePath,
     TransferSummary, UploadFileStrategy, UploadFolderStrategy, UploadOpts,
 };
@@ -353,7 +353,7 @@ impl<C: DriveCli> Executor<'_, C> {
             }
             Op::DeleteLocal { rel } => {
                 // Remote-originated deletion of an unmodified local copy:
-                // plain remove, Proton trash is the recovery copy. Already
+                // plain remove, the cloud trash is the recovery copy. Already
                 // gone counts as success (nothing to remove).
                 let path = self.local_path(rel);
                 let meta = match std::fs::symlink_metadata(&path) {

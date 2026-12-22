@@ -1,17 +1,17 @@
-# Flatpak manifest. The bundle deliberately does NOT ship Proton's CLI:
+# Flatpak manifest. The bundle deliberately does NOT ship the official CLI:
 # the app requires the official CLI installed on the host (under $HOME,
 # e.g. ~/.local/bin/proton-drive) and runs it unsandboxed through
 # `flatpak-spawn --host`, so the host keyring, cache and network are used.
 # Known limitations: "Start at login" writes the autostart entry inside
 # the sandbox and does not affect the host session; sync folders must
 # live under $HOME.
-app-id: io.github.angeloorru.rust-proton-drive
+app-id: io.github.angeloorru.rusty-drive
 runtime: org.kde.Platform
 runtime-version: '6.11'
 sdk: org.kde.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: proton-drive-gui
+command: rusty-drive
 finish-args:
   # The host CLI lives in ~/.local/bin (same path inside the sandbox) and
   # the synced folder is wherever the user picks under $HOME.
@@ -25,22 +25,22 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
 modules:
-  - name: proton-drive-gui
+  - name: rusty-drive
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
-        CARGO_HOME: /run/build/proton-drive-gui/cargo
+        CARGO_HOME: /run/build/rusty-drive/cargo
         CARGO_NET_OFFLINE: 'true'
     build-commands:
-      - cargo --offline build --release --locked -p proton-drive-gui
-      - install -Dm755 target/release/proton-drive-gui ${FLATPAK_DEST}/bin/proton-drive-gui
-      - install -Dm644 data/io.github.angeloorru.rust-proton-drive.desktop ${FLATPAK_DEST}/share/applications/io.github.angeloorru.rust-proton-drive.desktop
-      - install -Dm644 data/io.github.angeloorru.rust-proton-drive.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.angeloorru.rust-proton-drive.metainfo.xml
-      - for size in 48 64 128 256; do install -Dm644 build-aux/icons/logo-${size}.png ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps/io.github.angeloorru.rust-proton-drive.png; done
-      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.angeloorru.rust-proton-drive/LICENSE
+      - cargo --offline build --release --locked -p rusty-drive
+      - install -Dm755 target/release/rusty-drive ${FLATPAK_DEST}/bin/rusty-drive
+      - install -Dm644 data/io.github.angeloorru.rusty-drive.desktop ${FLATPAK_DEST}/share/applications/io.github.angeloorru.rusty-drive.desktop
+      - install -Dm644 data/io.github.angeloorru.rusty-drive.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.angeloorru.rusty-drive.metainfo.xml
+      - for size in 48 64 128 256; do install -Dm644 build-aux/icons/logo-${size}.png ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps/io.github.angeloorru.rusty-drive.png; done
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.angeloorru.rusty-drive/LICENSE
     sources:
       - type: git
-        url: https://github.com/angeloorru/rust-proton-drive
+        url: https://github.com/angeloorru/rusty-drive
         tag: v0.1.0
       - cargo-sources.json

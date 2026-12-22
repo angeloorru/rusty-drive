@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use proton_drive_core::keyring::KeyringStatus;
-use proton_drive_core::{keyring, locate};
+use rusty_drive_core::keyring::KeyringStatus;
+use rusty_drive_core::{keyring, locate};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -51,7 +51,7 @@ fn isolated_env(temp: &Path) -> EnvGuard {
     let mut env = EnvGuard::new();
     env.set("HOME", Some(temp));
     env.set("PATH", Some(temp));
-    env.set("PDW_CLI_PATH", None);
+    env.set("RD_CLI_PATH", None);
     env
 }
 
@@ -60,7 +60,7 @@ fn locate_prefers_env_path() {
     let _lock = ENV_LOCK.lock().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let mut env = isolated_env(temp.path());
-    env.set("PDW_CLI_PATH", Some(Path::new("/usr/bin/env")));
+    env.set("RD_CLI_PATH", Some(Path::new("/usr/bin/env")));
     let found = locate::locate(None).expect("env path found");
     assert_eq!(found.source, locate::LocationSource::Env);
     assert_eq!(found.path, PathBuf::from("/usr/bin/env"));
@@ -101,7 +101,7 @@ fn explicit_path_wins_over_env() {
     let _lock = ENV_LOCK.lock().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let mut env = isolated_env(temp.path());
-    env.set("PDW_CLI_PATH", Some(Path::new("/usr/bin/true")));
+    env.set("RD_CLI_PATH", Some(Path::new("/usr/bin/true")));
     let found = locate::locate(Some(Path::new("/usr/bin/env"))).unwrap();
     assert_eq!(found.source, locate::LocationSource::Explicit);
     assert_eq!(found.path, PathBuf::from("/usr/bin/env"));

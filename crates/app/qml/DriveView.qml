@@ -33,7 +33,7 @@ Item {
             width: 480
 
             Text {
-                text: qsTr("Sync a folder with Proton Drive")
+                text: qsTr("Sync a folder with Rusty Drive")
                 font.pixelSize: 24
                 anchors.horizontalCenter: parent.horizontalCenter
             }
@@ -42,7 +42,7 @@ Item {
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
                 color: "#555"
-                text: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to Proton Drive, and changes from your other devices appear in it too.")
+                text: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")
             }
             Row {
                 spacing: 8
@@ -51,7 +51,7 @@ Item {
                     id: localField
                     width: 340
                     text: root.pendingLocalPath
-                    placeholderText: qsTr("Local folder, e.g. /home/you/ProtonDrive")
+                    placeholderText: qsTr("Local folder, e.g. /home/you/Drive")
                     onTextChanged: root.pendingLocalPath = text
                 }
                 Button {
@@ -149,8 +149,8 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         color: root.ui.cli_freshness === "outdated" ? "#8a1c1c" : "#6b5200"
                         text: root.ui.cli_freshness === "outdated"
-                            ? qsTr("The installed Proton Drive CLI (%1) is older than the version this app was tested with (%2). Please update the CLI.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                            : qsTr("The installed Proton Drive CLI (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            ? qsTr("The installed command-line client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            : qsTr("The installed command-line client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                     }
                     Button {
                         visible: root.ui.cli_freshness === "outdated"

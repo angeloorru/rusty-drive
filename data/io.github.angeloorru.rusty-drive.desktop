@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Rusty Drive
+Comment=Sync a folder with your cloud storage
+Exec=rusty-drive
+Icon=io.github.angeloorru.rusty-drive
+Terminal=false
+Type=Application
+Categories=Utility;FileTools;
+Keywords=Rusty;Drive;Sync;Cloud;
+StartupNotify=true
+StartupWMClass=rusty-drive

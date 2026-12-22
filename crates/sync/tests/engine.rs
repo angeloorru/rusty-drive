@@ -5,12 +5,12 @@
 
 use std::path::PathBuf;
 
-use proton_drive_core::mock::InMemoryCli;
-use proton_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
-use proton_drive_sync::engine::{Engine, Outcome};
-use proton_drive_sync::model::ConflictPolicy;
-use proton_drive_sync::scan::scan_local;
-use proton_drive_sync::state::StateDb;
+use rusty_drive_core::mock::InMemoryCli;
+use rusty_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
+use rusty_drive_sync::engine::{Engine, Outcome};
+use rusty_drive_sync::model::ConflictPolicy;
+use rusty_drive_sync::scan::scan_local;
+use rusty_drive_sync::state::StateDb;
 
 fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
     RemoteNode {
@@ -156,7 +156,7 @@ async fn incomplete_scan_reports_incomplete_idle() {
 
     // A transient (non-offline) listing failure: the pass must not claim
     // "up to date".
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Generic))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Generic))
         .await;
     assert!(matches!(
         engine.reconcile_once().await.unwrap(),
@@ -386,7 +386,7 @@ async fn failed_batch_recovers_on_next_pass() {
     // A new local file appears while the CLI is offline: the pass reports
     // Offline and nothing is baselined.
     std::fs::write(temp.path().join("root/b.txt"), b"y").unwrap();
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Offline))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Offline))
         .await;
     assert_eq!(engine.reconcile_once().await.unwrap(), Outcome::Offline);
 
@@ -415,7 +415,7 @@ async fn offline_after_baseline_is_not_idle() {
     ));
 
     // Offline with a settled baseline must never read as "up to date".
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Offline))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Offline))
         .await;
     assert_eq!(engine.reconcile_once().await.unwrap(), Outcome::Offline);
 
@@ -446,7 +446,7 @@ async fn offline_deeper_remote_root_reports_offline() {
 
     // The deeper root probes with `info`; offline there is Offline, not a
     // create-folder error.
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Offline))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Offline))
         .await;
     assert_eq!(engine.reconcile_once().await.unwrap(), Outcome::Offline);
 }

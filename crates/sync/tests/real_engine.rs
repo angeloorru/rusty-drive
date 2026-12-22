@@ -3,7 +3,7 @@
 //! Ignored by default; requires an authenticated session:
 //!
 //! ```sh
-//! PDW_REAL_CLI=1 cargo test -p proton-drive-sync --test real_engine -- --ignored --nocapture
+//! RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --nocapture
 //! ```
 //!
 //! Safety rules: uniquely named remote folder, trash-only cleanup. Local
@@ -12,10 +12,10 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proton_drive_core::{DriveCli, RemotePath, SubprocessCli, UploadOpts, locate};
-use proton_drive_sync::engine::{Engine, Outcome};
-use proton_drive_sync::model::ConflictPolicy;
-use proton_drive_sync::state::StateDb;
+use rusty_drive_core::{DriveCli, RemotePath, SubprocessCli, UploadOpts, locate};
+use rusty_drive_sync::engine::{Engine, Outcome};
+use rusty_drive_sync::model::ConflictPolicy;
+use rusty_drive_sync::state::StateDb;
 
 #[tokio::test]
 #[ignore = "requires real CLI and authenticated session"]
@@ -129,7 +129,7 @@ async fn full_two_way_cycle_with_real_cli() {
             "local copy must be trashed/quarantined"
         );
 
-        proton_drive_sync::Result::Ok(())
+        rusty_drive_sync::Result::Ok(())
     }
     .await;
 

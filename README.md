@@ -1,31 +1,31 @@
-# Proton Drive for Linux
+# Rusty Drive
 
-Sync client for Proton Drive, built in Rust with Qt 6: pick a
+Sync client for your cloud storage, built in Rust with Qt 6: pick a
 folder on your computer (e.g. `~/Drive`) and it becomes a **two-way synced
 folder**:add, edit, rename, or delete files with Dolphin (or any file
-manager) and the changes mirror to Proton Drive; changes from your other
+manager) and the changes mirror to the cloud; changes from your other
 devices appear in the folder. The app itself lives in the **system tray**,
-showing the official Proton Drive status icons (synchronized / syncing /
+showing the official status icons (synchronized / syncing /
 error, warning, plus the inactive logo when signed out).
 
-It is a wrapper around the official [Proton Drive
-CLI](https://proton.me/download/drive/cli): **all transfers, encryption,
+It is a wrapper around the official [command-line
+client](https://proton.me/download/drive/cli): **all transfers, encryption,
 and authentication are handled by the official client**. This app only adds the
 sync engine, the tray indicator, and the GUI.
 
 ## Features
 
-- **Two-way sync** of a local folder with any Proton Drive folder (or the
+- **Two-way sync** of a local folder with any cloud folder (or the
   whole drive root, `/my-files`)
-- **Tray indicator** with live status using the official Proton Drive tray
+- **Tray indicator** with live status using the official tray
   icons: inactive / active (sign-in) / synchronized / synchronizing /
   warning (incomplete scan) / offline / error
 - **Safe by design**:
   - the remote side is never permanently deleted by the app: mirrored
-    deletions always move remote nodes to Proton trash, and deletions you
+    deletions always move remote nodes to the cloud trash, and deletions you
     make locally go to the XDG trash
   - a remote deletion mirrors locally after one complete scan confirms it:
-    the unmodified local copy is removed outright (Proton trash is the
+    the unmodified local copy is removed outright (the cloud trash is the
     recovery copy; restoring the node in the web UI re-syncs it back).
     Locally modified files keep the OS trash path instead
   - initial syncs and account switches never delete anything
@@ -44,18 +44,18 @@ The release workflow publishes a signed pacman package on every GitHub
 release. Install it directly:
 
 ```sh
-curl -fsSL https://angeloorru.github.io/rust-proton-drive/signing-key.gpg | sudo pacman-key --add -
+curl -fsSL https://angeloorru.github.io/rusty-drive/signing-key.gpg | sudo pacman-key --add -
 sudo pacman-key --lsign-key <key fingerprint>
-sudo pacman -U proton-drive-gui-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rusty-drive-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
 Or add the signed repository to `/etc/pacman.conf` and install with
-`pacman -S proton-drive-gui`:
+`pacman -S rusty-drive`:
 
 ```ini
-[proton-drive-gui]
+[rusty-drive]
 SigLevel = Required DatabaseRequired
-Server = https://angeloorru.github.io/rust-proton-drive/x86_64/
+Server = https://angeloorru.github.io/rusty-drive/x86_64/
 ```
 
 ### Flatpak
@@ -63,10 +63,10 @@ Server = https://angeloorru.github.io/rust-proton-drive/x86_64/
 Each release also ships a single-file Flatpak bundle:
 
 ```sh
-flatpak install --user proton-drive-gui-v0.1.0.flatpak
+flatpak install --user rusty-drive-v0.1.0.flatpak
 ```
 
-The bundle deliberately does not ship Proton's CLI: install the official
+The bundle deliberately does not ship the command-line client: install the official
 CLI on the host (e.g. `~/.local/bin/proton-drive`, which must live under
 your home directory), and the app runs it on the host via
 `flatpak-spawn --host`, so the host keyring, cache and network are used.
@@ -76,7 +76,7 @@ under `$HOME`.
 
 ### Official CLI
 
-The Proton Drive CLI is never a package dependency. The app records the
+The command-line client is never a package dependency. The app records the
 CLI version it was tested against (`cli-tested.txt`) and shows a notice
 in the window when the installed CLI differs, with a link to the
 official download page.
@@ -88,8 +88,8 @@ Dependencies (Arch/Arch based): `rust`, `qt6-base`, `qt6-declarative`,
 (`~/.local/bin/proton-drive`).
 
 ```sh
-cargo build --release -p proton-drive-gui
-# binary at target/release/proton-drive-gui
+cargo build --release -p rusty-drive
+# binary at target/release/rusty-drive
 ```
 
 The app runs without a session DBus, but the tray icon needs a running
@@ -107,8 +107,8 @@ cargo test --workspace
 Real-account integration tests (require the CLI and a session):
 
 ```sh
-PDW_REAL_CLI=1 cargo test -p proton-drive-core --test real_cli -- --ignored --nocapture
-PDW_REAL_CLI=1 cargo test -p proton-drive-sync --test real_engine -- --ignored --nocapture
+RD_REAL_CLI=1 cargo test -p rusty-drive-core --test real_cli -- --ignored --nocapture
+RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --nocapture
 ```
 
 ## Files and directories the app creates
@@ -117,25 +117,25 @@ PDW_REAL_CLI=1 cargo test -p proton-drive-sync --test real_engine -- --ignored -
 
 | Path | What it is |
 |---|---|
-| `~/.config/proton-drive-gui/config.json` | App settings: CLI path override, local root, remote root, conflict policy |
-| `~/.config/autostart/proton-drive-gui.desktop` | Only if "Start at login" is enabled in the status view |
-| `~/.local/state/proton-drive-gui/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
-| `~/.local/state/proton-drive-gui/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
-| `~/.local/state/proton-drive-gui/pairs/<hash>/quarantine/` | Fallback trash, used only when the system (XDG) trash is unavailable |
-| `~/.cache/proton-drive-gui/` | Qt QML disk cache (compiled QML; safe to delete) |
-| `$XDG_RUNTIME_DIR/proton-drive-gui.lock` | Single-instance lock (advisory; auto-released when the app exits) |
-| `~/.local/state/proton-drive-guistaterc` | KDE file-dialog state ("recent folders"): written by KDE's platform plugin with its own naming quirk; harmless |
+| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root, conflict policy |
+| `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the status view |
+| `~/.local/state/rusty-drive/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
+| `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
+| `~/.local/state/rusty-drive/pairs/<hash>/quarantine/` | Fallback trash, used only when the system (XDG) trash is unavailable |
+| `~/.cache/rusty-drive/` | Qt QML disk cache (compiled QML; safe to delete) |
+| `$XDG_RUNTIME_DIR/rusty-drive.lock` | Single-instance lock (advisory; auto-released when the app exits) |
+| `~/.local/state/rusty-drivestaterc` | KDE file-dialog state ("recent folders"): written by KDE's platform plugin with its own naming quirk; harmless |
 
 The **synced folder itself** contains none of the app's state: older
 versions kept a `.pdw-tmp/` directory inside it, which is automatically
 migrated to `~/.local/state/...` and removed on first run.
 
-### From the official Proton Drive CLI
+### From the official command-line client
 
 | Path | What it is |
 |---|---|
 | `~/.local/bin/proton-drive` | The CLI binary (installed manually) |
-| System keyring entry `ch.proton.drive/drive-sdk-cli` | Your Proton session (stored via libsecret; removed by `proton-drive auth logout`) |
+| System keyring entry `ch.proton.drive/drive-sdk-cli` | Your account session (stored via libsecret; removed by `proton-drive auth logout`) |
 | `~/.local/state/proton-drive-cli/` | CLI state |
 | `~/.cache/proton-drive-cli/` | CLI cache |
 
@@ -144,16 +144,16 @@ migrated to `~/.local/state/...` and removed on first run.
 ```sh
 # 1. Quit the app: tray icon → right-click → Quit (or kill the process)
 
-# 2. Remove the Proton session from your keyring:
+# 2. Remove the account session from your keyring:
 proton-drive auth logout
 
 # 3. Remove everything the app created:
-rm -rf ~/.config/proton-drive-gui \
-       ~/.local/state/proton-drive-gui \
-       ~/.cache/proton-drive-gui
-rm -f  ~/.config/autostart/proton-drive-gui.desktop \
-       ~/.local/state/proton-drive-guistaterc \
-       ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/proton-drive-gui.lock
+rm -rf ~/.config/rusty-drive \
+       ~/.local/state/rusty-drive \
+       ~/.cache/rusty-drive
+rm -f  ~/.config/autostart/rusty-drive.desktop \
+       ~/.local/state/rusty-drivestaterc \
+       ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rusty-drive.lock
 
 # 4. Optional: remove the official CLI too:
 rm -f  ~/.local/bin/proton-drive
@@ -170,7 +170,7 @@ folder yourself.
 ## Icons
 
 The app logo and tray icons come from the official
-[Proton Drive Windows app](https://github.com/ProtonDriveApps/windows-drive)
+[the official Windows app](https://github.com/ProtonDriveApps/windows-drive)
 (GPL-3.0-or-later); see
 [resources/icons/ATTRIBUTION.md](resources/icons/ATTRIBUTION.md).
 
@@ -225,7 +225,7 @@ Two consequences to know:
   on Wayland it comes from the `.desktop` launcher file, which the
   packaging step will install with its `Icon=` key.
 
-# Proton Drive CLI:
+# Official CLI:
 
 Probed on Arch, 2026-12-21, with the official binary.
 

@@ -11,7 +11,7 @@ pub struct Settings {
     pub cli_path: Option<String>,
     /// Local sync root (the folder the user browses in Dolphin etc.).
     pub local_root: Option<String>,
-    /// Remote sync root (a Proton Drive folder path, e.g. "/my-files").
+    /// Remote sync root (a Rusty Drive folder path, e.g. "/my-files").
     pub remote_root: Option<String>,
     /// "keep_both" | "local_wins" | "remote_wins".
     pub conflict_policy: Option<String>,
@@ -23,7 +23,7 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         });
-    base.join("proton-drive-gui").join("config.json")
+    base.join("rusty-drive").join("config.json")
 }
 
 pub fn load() -> Settings {

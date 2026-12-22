@@ -1,7 +1,7 @@
 //! Timing probe: measures per-phase durations of an upload pass and a
 //! delete pass against the REAL CLI and a throwaway remote folder.
 //!
-//! Usage: cargo run -p proton-drive-sync --example perf_probe
+//! Usage: cargo run -p rusty-drive-sync --example perf_probe
 //! Cleanup: the remote folder is trashed at the end (removal from trash
 //! needs the Proton Drive UI, CLI delete/restore cannot resolve trashed
 //! nodes, see docs/cli-surface.md).
@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use proton_drive_core::{DriveCli, RemotePath, SubprocessCli};
-use proton_drive_sync::engine::{Engine, Outcome};
-use proton_drive_sync::model::ConflictPolicy;
-use proton_drive_sync::state::StateDb;
+use rusty_drive_core::{DriveCli, RemotePath, SubprocessCli};
+use rusty_drive_sync::engine::{Engine, Outcome};
+use rusty_drive_sync::model::ConflictPolicy;
+use rusty_drive_sync::state::StateDb;
 
 #[tokio::main]
 async fn main() {

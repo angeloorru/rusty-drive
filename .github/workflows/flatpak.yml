@@ -43,7 +43,7 @@ jobs:
       # pin itself, so nothing is lost here.
       - name: Point manifest at the commit being built
         run: |
-          sed -i 's|tag: .*|commit: ${{ github.sha }}|' build-aux/io.github.angeloorru.rust-proton-drive.yml
+          sed -i 's|tag: .*|commit: ${{ github.sha }}|' build-aux/io.github.angeloorru.rusty-drive.yml
 
       # --repo runs the export stage, so desktop file and metainfo
       # problems fail here, not at release time.
@@ -52,29 +52,29 @@ jobs:
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --force-clean --disable-rofiles-fuse \
             --install-deps-from=flathub --repo=repo builddir \
-            build-aux/io.github.angeloorru.rust-proton-drive.yml
+            build-aux/io.github.angeloorru.rusty-drive.yml
 
       # The same linter Flathub runs on submissions.
       - name: Lint manifest and repo
         run: |
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
-            manifest build-aux/io.github.angeloorru.rust-proton-drive.yml
+            manifest build-aux/io.github.angeloorru.rusty-drive.yml
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
             repo repo
 
       # A single-file bundle anyone can install with
-      # `flatpak install proton-drive-gui.flatpak` - no store needed.
+      # `flatpak install rusty-drive.flatpak` - no store needed.
       # The release workflow publishes its own bundle; this artifact is
       # for testing builds from branches and pull requests.
       - name: Create flatpak bundle
         run: |
-          flatpak build-bundle repo proton-drive-gui.flatpak \
-            io.github.angeloorru.rust-proton-drive
+          flatpak build-bundle repo rusty-drive.flatpak \
+            io.github.angeloorru.rusty-drive
 
       - name: Upload bundle
         uses: actions/upload-artifact@v7
         with:
-          name: proton-drive-gui-flatpak
-          path: proton-drive-gui.flatpak
+          name: rusty-drive-flatpak
+          path: rusty-drive.flatpak
           retention-days: 14

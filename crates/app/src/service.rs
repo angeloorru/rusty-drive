@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use notify::Watcher;
-use proton_drive_core::{DriveCli, RemotePath, SubprocessCli, keyring, locate, surface};
+use rusty_drive_core::{DriveCli, RemotePath, SubprocessCli, keyring, locate, surface};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use proton_drive_sync::engine::{Engine, Outcome};
-use proton_drive_sync::model::ConflictPolicy;
-use proton_drive_sync::state::StateDb;
+use rusty_drive_sync::engine::{Engine, Outcome};
+use rusty_drive_sync::model::ConflictPolicy;
+use rusty_drive_sync::state::StateDb;
 
 use crate::settings::Settings;
 use crate::uistate::{Screen, SyncState, UiState};
@@ -80,7 +80,7 @@ pub fn spawn() -> ServiceHandle {
     let (evt_tx, evt_rx) = unbounded::<Event>();
 
     std::thread::Builder::new()
-        .name("pdw-service".into())
+        .name("rd-service".into())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -127,7 +127,7 @@ struct Service {
     settings: Settings,
     cli: Option<Arc<SubprocessCli>>,
     /// Live login attempt (cancelable), if one is running.
-    login_attempt: Arc<tokio::sync::Mutex<Option<proton_drive_core::login::LoginAttempt>>>,
+    login_attempt: Arc<tokio::sync::Mutex<Option<rusty_drive_core::login::LoginAttempt>>>,
     state: UiState,
     sync: SyncState,
     /// Thread handle of the running sync loop (if any).
@@ -259,7 +259,7 @@ impl Service {
                 // store (no credential-store override in the environment),
                 // and never inside Flatpak (the host CLI owns the keyring).
                 if keyring_probe_needed(
-                    proton_drive_core::locate::in_flatpak(),
+                    rusty_drive_core::locate::in_flatpak(),
                     std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_some(),
                 ) {
                     match keyring::probe_secret_service().await {
@@ -409,7 +409,7 @@ impl Service {
         match cli.info(&remote_path).await {
             Ok(_) => {}
             // A missing folder is expected on first setup: create it.
-            Err(e) if e.kind() == Some(proton_drive_core::CliErrorKind::NotFound) => {
+            Err(e) if e.kind() == Some(rusty_drive_core::CliErrorKind::NotFound) => {
                 let Some(parent) = remote_path.parent() else {
                     self.set_error("invalid remote folder");
                     return;
@@ -479,7 +479,7 @@ impl Service {
         // dedicated thread with its own single-threaded runtime instead of
         // a tokio::spawn task.
         let thread = std::thread::Builder::new()
-            .name("pdw-sync".into())
+            .name("rd-sync".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -525,11 +525,11 @@ impl Service {
                     .join(".config")
             })
             .join("autostart");
-        let entry = dir.join("proton-drive-gui.desktop");
+        let entry = dir.join("rusty-drive.desktop");
         if enabled {
             let exe = std::env::current_exe()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "proton-drive-gui".into());
+                .unwrap_or_else(|_| "rusty-drive".into());
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(
                 &entry,
@@ -544,14 +544,14 @@ impl Service {
     }
 }
 
-/// XDG state directory for the app (~/.local/state/proton-drive-gui).
+/// XDG state directory for the app (~/.local/state/rusty-drive).
 fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
         })
-        .join("proton-drive-gui")
+        .join("rusty-drive")
 }
 
 /// Per-pair state directory, keyed by a stable hash of the pair so that
@@ -573,7 +573,7 @@ fn autostart_entry_exists() -> bool {
             std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         })
         .join("autostart");
-    dir.join("proton-drive-gui.desktop").exists()
+    dir.join("rusty-drive.desktop").exists()
 }
 
 /// The state published after logout: back to the login screen, keeping
@@ -631,7 +631,7 @@ fn pass_start_update(hint_wake: bool) -> SyncUpdate {
 /// Next polling delay + status update for one finished pass. Offline-class
 /// failures (engine `Outcome::Offline`, or an offline error from the apply
 /// phase) report status "offline" instead of "error".
-fn pass_outcome(result: proton_drive_sync::Result<Outcome>) -> (Duration, SyncUpdate) {
+fn pass_outcome(result: rusty_drive_sync::Result<Outcome>) -> (Duration, SyncUpdate) {
     match result {
         // The scan finished partially: cannot claim up to date, warn and
         // retry soon.
@@ -892,7 +892,7 @@ async fn sync_loop(
 /// Watches a running `auth login`: streams the sign-in URL, then polls the
 /// liveness probe until authenticated (or the child exits unsuccessfully).
 async fn login_task(
-    attempt: Arc<tokio::sync::Mutex<Option<proton_drive_core::login::LoginAttempt>>>,
+    attempt: Arc<tokio::sync::Mutex<Option<rusty_drive_core::login::LoginAttempt>>>,
     liveness_cli: Arc<SubprocessCli>,
     evt_tx: Sender<Event>,
     base_state: UiState,
@@ -946,7 +946,7 @@ async fn login_task(
                         let mut state = base_state.clone();
                         state.busy = false;
                         state.error = Some(match exit.kind {
-                            proton_drive_core::CliErrorKind::Keyring => {
+                            rusty_drive_core::CliErrorKind::Keyring => {
                                 "Login failed: no usable keyring. See help.".into()
                             }
                             other => format!("Login failed ({other}): {}", exit.stderr_tail),
@@ -1067,9 +1067,9 @@ mod tests {
 
     #[test]
     fn pass_outcome_maps_offline_and_error() {
-        let offline_err = proton_drive_sync::Error::Core(proton_drive_core::Error::CliFailed {
+        let offline_err = rusty_drive_sync::Error::Core(rusty_drive_core::Error::CliFailed {
             code: Some(1),
-            kind: proton_drive_core::CliErrorKind::Offline,
+            kind: rusty_drive_core::CliErrorKind::Offline,
             stderr: "getaddrinfo ENOTFOUND api.proton.me".into(),
         });
         let (delay, update) = pass_outcome(Err(offline_err));
@@ -1081,12 +1081,12 @@ mod tests {
         assert_eq!(delay, OFFLINE_INTERVAL);
 
         // A blackholed network hangs until the command timeout: offline too.
-        let (_, update) = pass_outcome(Err(proton_drive_sync::Error::Core(
-            proton_drive_core::Error::Timeout,
+        let (_, update) = pass_outcome(Err(rusty_drive_sync::Error::Core(
+            rusty_drive_core::Error::Timeout,
         )));
         assert_eq!(update.status, "offline");
 
-        let (delay, update) = pass_outcome(Err(proton_drive_sync::Error::Other("boom".into())));
+        let (delay, update) = pass_outcome(Err(rusty_drive_sync::Error::Other("boom".into())));
         assert_eq!(update.status, "error");
         assert_eq!(delay, ACTIVE_INTERVAL);
 
@@ -1224,8 +1224,8 @@ mod tests {
         let mut env = TestEnv::new();
         env.set("XDG_CONFIG_HOME", Some(temp.path()));
         env.set("XDG_STATE_HOME", Some(temp.path()));
-        env.set("PDW_CLI_PATH", Some(Path::new(&mock_cli())));
-        env.set("PDW_MOCK_SCENARIO", Some(Path::new("drive")));
+        env.set("RD_CLI_PATH", Some(Path::new(&mock_cli())));
+        env.set("RD_MOCK_SCENARIO", Some(Path::new("drive")));
         env.set("PROTON_DRIVE_CREDENTIALS_STORE", Some(Path::new("pass")));
         env
     }
@@ -1289,7 +1289,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_VERSION", Some(Path::new("0.8.0")));
+        env.set("RD_MOCK_VERSION", Some(Path::new("0.8.0")));
 
         let (mut service, evt_rx) = service(&env);
         service.initialize().await;
@@ -1308,7 +1308,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_VERSION", Some(Path::new("0.10.0")));
+        env.set("RD_MOCK_VERSION", Some(Path::new("0.10.0")));
 
         let (mut service, evt_rx) = service(&env);
         service.initialize().await;
@@ -1327,7 +1327,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+        env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
         let (mut service, evt_rx) = service(&env);
         service.initialize().await;
@@ -1341,9 +1341,9 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        // No CLI anywhere: no explicit path, no PDW_CLI_PATH, empty PATH,
+        // No CLI anywhere: no explicit path, no RD_CLI_PATH, empty PATH,
         // empty HOME (no well-known ~/.local/bin).
-        env.set("PDW_CLI_PATH", None);
+        env.set("RD_CLI_PATH", None);
         env.set("HOME", Some(temp.path()));
         env.set("PATH", Some(temp.path()));
 
@@ -1395,7 +1395,7 @@ mod tests {
         let mut env = base_env(&temp);
         // Liveness keeps failing, so cancel is the only way out; killing
         // the attempt makes the login task observe the child exit.
-        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+        env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
         let (mut service, evt_rx) = service(&env);
         service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
@@ -1412,7 +1412,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_VERSION", Some(Path::new("0.8.0")));
+        env.set("RD_MOCK_VERSION", Some(Path::new("0.8.0")));
 
         let (mut service, evt_rx) = service(&env);
         service.initialize().await;
@@ -1484,7 +1484,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let env = base_env(&temp);
-        let entry = temp.path().join("autostart/proton-drive-gui.desktop");
+        let entry = temp.path().join("autostart/rusty-drive.desktop");
 
         let (mut service, _evt_rx) = service(&env);
         service.set_autostart(true);
@@ -1607,7 +1607,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+        env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
         let handle = super::spawn();
         handle.send(Command::Initialize);
@@ -1656,7 +1656,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut env = base_env(&temp);
-        env.set("PDW_MOCK_AUTH", Some(Path::new("error")));
+        env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
         let (mut service, evt_rx) = service(&env);
         service.handle(Command::SetCliPath(mock_cli())).await;

@@ -8,7 +8,7 @@ use notify::event::{
     RenameMode,
 };
 use notify::{Event, EventKind};
-use proton_drive_gui::watch::{Debouncer, Wake, is_relevant_event};
+use rusty_drive::watch::{Debouncer, Wake, is_relevant_event};
 
 #[test]
 fn relevant_events_accepted() {

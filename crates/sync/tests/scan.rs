@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use proton_drive_core::mock::InMemoryCli;
-use proton_drive_core::{NodeType, RemoteNode, RemotePath};
-use proton_drive_sync::scan::{INTERNAL_DIR, scan_local, scan_remote};
+use rusty_drive_core::mock::InMemoryCli;
+use rusty_drive_core::{NodeType, RemoteNode, RemotePath};
+use rusty_drive_sync::scan::{INTERNAL_DIR, scan_local, scan_remote};
 
 #[test]
 fn local_scan_walks_tree_and_skips_internal_dir() {
@@ -55,7 +55,7 @@ async fn remote_scan_builds_tree_and_skips_unsupported() {
 async fn remote_scan_is_incomplete_and_offline_on_offline_failure() {
     let cli = InMemoryCli::new();
     cli.set_authenticated(true).await;
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Offline))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Offline))
         .await;
     let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
     assert!(
@@ -73,7 +73,7 @@ async fn remote_scan_is_incomplete_and_offline_on_offline_failure() {
 async fn remote_scan_generic_failure_is_incomplete_not_offline() {
     let cli = InMemoryCli::new();
     cli.set_authenticated(true).await;
-    cli.fail_all(Some(proton_drive_core::CliErrorKind::Generic))
+    cli.fail_all(Some(rusty_drive_core::CliErrorKind::Generic))
         .await;
     let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
     assert!(!scan.complete);
@@ -102,7 +102,7 @@ fn _keep_path_import(_: &Path) {}
 async fn remote_scan_retries_throttled_listings() {
     let cli = InMemoryCli::new();
     cli.set_authenticated(true).await;
-    cli.fail_next([proton_drive_core::CliErrorKind::Throttled])
+    cli.fail_next([rusty_drive_core::CliErrorKind::Throttled])
         .await;
     let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
     assert!(scan.complete, "one throttle retries and succeeds");

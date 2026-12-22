@@ -1,19 +1,19 @@
 //! Sync error notifications over org.freedesktop.Notifications,
 //! replicating the parameters the old QSystemTrayIcon::showMessage call
-//! produced: summary "Proton Drive sync error", Information icon,
+//! produced: summary "Rusty Drive sync error", Information icon,
 //! 4000 ms timeout.
 
 use std::collections::HashMap;
 
 use zbus::zvariant::Value;
 
-/// Show a "Proton Drive sync error" notification with `detail` as the
+/// Show a "Rusty Drive sync error" notification with `detail` as the
 /// body. Runs on a detached thread (error transitions are rare); a
 /// missing bus or notification daemon is silently ignored.
 pub fn notify_error(detail: &str) {
     let body = detail.to_owned();
     let _ = std::thread::Builder::new()
-        .name("pdw-notify".into())
+        .name("rd-notify".into())
         .spawn(move || send(&body));
 }
 
@@ -35,10 +35,10 @@ fn send(body: &str) {
     let result: Result<u32, _> = proxy.call(
         "Notify",
         &(
-            "proton-drive-gui",
+            "rusty-drive",
             0u32,
             "dialog-information",
-            "Proton Drive sync error",
+            "Rusty Drive sync error",
             body,
             Vec::<&str>::new(),
             hints,

@@ -64,7 +64,7 @@ impl Default for TrayState {
             icons: icons::IconSet::load_embedded(),
             // Same initial state as the old C++ TrayIcon constructor.
             status: "inactive".into(),
-            tooltip: "Proton Drive".into(),
+            tooltip: "Rusty Drive".into(),
             dark: false,
         }
     }
@@ -72,11 +72,11 @@ impl Default for TrayState {
 
 impl ksni::Tray for TrayState {
     fn id(&self) -> String {
-        "proton-drive-gui".into()
+        "rusty-drive".into()
     }
 
     fn title(&self) -> String {
-        "Proton Drive".into()
+        "Rusty Drive".into()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
@@ -171,10 +171,10 @@ pub fn spawn() -> TrayHandle {
 /// Build the tray tooltip from UI state (same content as the old C++
 /// bridge).
 pub fn tooltip(state: &UiState) -> String {
-    let mut tooltip = String::from("Proton Drive");
+    let mut tooltip = String::from("Rusty Drive");
     if let Some(s) = &state.sync {
         if let (Some(local), Some(remote)) = (&s.local_root, &s.remote_root) {
-            tooltip = format!("Proton Drive\n{local} ⇄ {remote}");
+            tooltip = format!("Rusty Drive\n{local} ⇄ {remote}");
         }
         if let Some(detail) = &s.last_result {
             tooltip = format!("{tooltip}\n{detail}");
@@ -265,22 +265,19 @@ mod tests {
         let state = ui(Some(sync_state("running", Some("Applied 2 operations"))));
         assert_eq!(
             tooltip(&state),
-            "Proton Drive\n/home/test/Drive ⇄ /my-files\nApplied 2 operations"
+            "Rusty Drive\n/home/test/Drive ⇄ /my-files\nApplied 2 operations"
         );
     }
 
     #[test]
     fn tooltip_without_detail_keeps_pair_only() {
         let state = ui(Some(sync_state("running", None)));
-        assert_eq!(
-            tooltip(&state),
-            "Proton Drive\n/home/test/Drive ⇄ /my-files"
-        );
+        assert_eq!(tooltip(&state), "Rusty Drive\n/home/test/Drive ⇄ /my-files");
     }
 
     #[test]
     fn tooltip_without_sync_says_not_signed_in() {
-        assert_eq!(tooltip(&ui(None)), "Proton Drive\nNot signed in");
+        assert_eq!(tooltip(&ui(None)), "Rusty Drive\nNot signed in");
     }
 
     #[test]
@@ -288,7 +285,7 @@ mod tests {
         let mut tray = state();
         tray.tooltip = tooltip(&ui(Some(sync_state("running", Some("Up to date")))));
         let tip = tray.tool_tip();
-        assert_eq!(tip.title, "Proton Drive");
+        assert_eq!(tip.title, "Rusty Drive");
         assert!(tip.description.starts_with("/home/test/Drive ⇄ /my-files"));
     }
 }

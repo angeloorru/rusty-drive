@@ -55,7 +55,7 @@ jobs:
         run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo test -- --nocapture
 
       - name: QML smoke test
-        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo run -p proton-drive-gui -- --smoke-test
+        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo run -p rusty-drive -- --smoke-test
 
   coverage:
     name: Test coverage
@@ -107,7 +107,7 @@ jobs:
         run: |
           bash -n build-aux/PKGBUILD
           pkgver=$(grep -E '^pkgver=' build-aux/PKGBUILD | cut -d= -f2)
-          tag=$(grep -E '^[[:space:]]*tag:' build-aux/io.github.angeloorru.rust-proton-drive.yml | awk '{print $2}')
+          tag=$(grep -E '^[[:space:]]*tag:' build-aux/io.github.angeloorru.rusty-drive.yml | awk '{print $2}')
           test "v${pkgver}" = "${tag}" || {
             echo "PKGBUILD pkgver=${pkgver} does not match manifest tag=${tag}"
             echo "Bump pkgver in build-aux/PKGBUILD and tag: in the manifest in the same commit"

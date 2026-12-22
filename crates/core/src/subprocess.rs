@@ -468,7 +468,7 @@ mod tests {
             credentials_store: Some("pass".into()),
             cache_dir: Some(PathBuf::from("/cache/x")),
             log_level: Some("debug".into()),
-            extra_env: vec![("PDW_MOCK_SCENARIO".into(), "drive".into())],
+            extra_env: vec![("RD_MOCK_SCENARIO".into(), "drive".into())],
         };
         let argv: Vec<OsString> = vec!["filesystem".into(), "info".into()];
         let (program, args) = command_line(
@@ -483,7 +483,7 @@ mod tests {
             "--env=PROTON_DRIVE_CREDENTIALS_STORE=pass".into(),
             "--env=PROTON_DRIVE_CACHE_DIR=/cache/x".into(),
             "--env=PROTON_DRIVE_LOG_LEVEL=debug".into(),
-            "--env=PDW_MOCK_SCENARIO=drive".into(),
+            "--env=RD_MOCK_SCENARIO=drive".into(),
             "/usr/bin/proton-drive".into(),
             "filesystem".into(),
             "info".into(),
@@ -500,7 +500,7 @@ mod tests {
         let old = std::env::var_os("FLATPAK_ID");
         unsafe { std::env::remove_var("FLATPAK_ID") };
         assert_eq!(SpawnMode::detect(), SpawnMode::Direct);
-        unsafe { std::env::set_var("FLATPAK_ID", "io.github.angeloorru.rust-proton-drive") };
+        unsafe { std::env::set_var("FLATPAK_ID", "io.github.angeloorru.rusty-drive") };
         assert_eq!(SpawnMode::detect(), SpawnMode::FlatpakHost);
         match old {
             Some(v) => unsafe { std::env::set_var("FLATPAK_ID", v) },

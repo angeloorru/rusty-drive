@@ -1,17 +1,17 @@
 //! Smoke test against the real installed CLI (not a test target: run with
-//! `cargo run -p proton-drive-core --example cli_smoke`).
+//! `cargo run -p rusty-drive-core --example cli_smoke`).
 //!
 //! Requires an authenticated session (`proton-drive auth login`) and uses a
 //! uniquely named folder under `/my-files` with trash-only cleanup.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proton_drive_core::{
+use rusty_drive_core::{
     DownloadOpts, DriveCli, RemotePath, SubprocessCli, UploadOpts, locate, surface,
 };
 
 #[tokio::main]
-async fn main() -> proton_drive_core::Result<()> {
+async fn main() -> rusty_drive_core::Result<()> {
     let Some(located) = locate::locate(None) else {
         eprintln!(
             "proton-drive not found. Please install it from {}",
@@ -75,7 +75,7 @@ async fn main() -> proton_drive_core::Result<()> {
         cli.move_nodes(&[folder.join("renamed.txt")?], &sub).await?;
         println!("moved -> {sub}");
 
-        proton_drive_core::Result::Ok(())
+        rusty_drive_core::Result::Ok(())
     }
     .await;
 

@@ -1,4 +1,4 @@
-//! Two-way sync engine between a local folder and Proton Drive.
+//! Two-way sync engine between a local folder and the cloud.
 //!
 //! Design (see the plan and `docs/cli-surface.md`): three-way baseline
 //! diffing (`plan`), watcher-as-hint (`watch`), trash-only deletions,
@@ -18,7 +18,7 @@ pub enum Error {
     #[error(transparent)]
     State(#[from] state::StateError),
     #[error(transparent)]
-    Core(#[from] proton_drive_core::Error),
+    Core(#[from] rusty_drive_core::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("invalid remote path: {0}")]
@@ -29,7 +29,7 @@ pub enum Error {
 
 impl Error {
     /// CLI error classification, when the failure came from the CLI.
-    pub fn kind(&self) -> Option<proton_drive_core::CliErrorKind> {
+    pub fn kind(&self) -> Option<rusty_drive_core::CliErrorKind> {
         match self {
             Error::Core(e) => e.kind(),
             _ => None,
@@ -39,8 +39,8 @@ impl Error {
     /// Offline-class failure: the CLI reported a network error, or it hung
     /// until the command timeout (blackholed network).
     pub fn is_offline(&self) -> bool {
-        self.kind() == Some(proton_drive_core::CliErrorKind::Offline)
-            || matches!(self, Error::Core(proton_drive_core::Error::Timeout))
+        self.kind() == Some(rusty_drive_core::CliErrorKind::Offline)
+            || matches!(self, Error::Core(rusty_drive_core::Error::Timeout))
     }
 }
 

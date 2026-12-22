@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use proton_drive_core::RemoteNode;
+use rusty_drive_core::RemoteNode;
 
 /// Relative path (unix-style segments, no leading slash). `[]` is the root
 /// itself; entries are names only (no escaped characters; this is the
@@ -40,7 +40,7 @@ pub struct RemoteStat {
 
 impl RemoteStat {
     pub fn from_node(node: &RemoteNode) -> Self {
-        let fingerprint = if node.node_type == proton_drive_core::NodeType::File {
+        let fingerprint = if node.node_type == rusty_drive_core::NodeType::File {
             let size = node.claimed_size.unwrap_or(0);
             let mtime = node.modification_time.clone().unwrap_or_default();
             format!("{size}:{mtime}")
@@ -49,7 +49,7 @@ impl RemoteStat {
         };
         Self {
             uid: node.uid.clone(),
-            is_dir: node.node_type == proton_drive_core::NodeType::Folder,
+            is_dir: node.node_type == rusty_drive_core::NodeType::Folder,
             fingerprint,
         }
     }
@@ -116,7 +116,7 @@ pub enum Op {
         rel: RelPath,
     },
     /// Remove the local path outright. Used only for remote-originated
-    /// deletions of an unmodified local copy: Proton trash is the recovery
+    /// deletions of an unmodified local copy: the cloud trash is the recovery
     /// copy, and restoring the node there re-syncs it back. Never used for
     /// locally modified files (those keep the OS trash path).
     DeleteLocal {
@@ -207,8 +207,8 @@ mod tests {
 
     #[test]
     fn remote_stat_from_node_branches() {
-        use proton_drive_core::NodeType;
-        let node = proton_drive_core::RemoteNode {
+        use rusty_drive_core::NodeType;
+        let node = rusty_drive_core::RemoteNode {
             uid: "u1".into(),
             parent_uid: Some("root".into()),
             name: Some("a.txt".into()),

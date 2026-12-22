@@ -1,13 +1,13 @@
 import QtQuick
 import QtQuick.Controls
-import org.rustproton.drivegui
+import org.rustydrive.drivegui
 
 ApplicationWindow {
     id: window
     width: 920
     height: 640
     visible: !controller.startMinimized
-    title: qsTr("Proton Drive")
+    title: qsTr("Rusty Drive")
 
     AppController {
         id: controller

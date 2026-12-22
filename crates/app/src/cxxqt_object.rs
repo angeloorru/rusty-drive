@@ -131,7 +131,7 @@ impl Default for AppControllerRust {
             state: UiState::default(),
             tray: None,
             tray_status: String::new(),
-            start_minimized: std::env::var_os("PDW_START_MINIMIZED").is_some(),
+            start_minimized: std::env::var_os("RD_START_MINIMIZED").is_some(),
         }
     }
 }
@@ -263,7 +263,7 @@ impl qobject::AppController {
     }
 
     pub fn open_download_page(self: Pin<&mut Self>) {
-        open_externally(proton_drive_core::locate::DOWNLOAD_PAGE);
+        open_externally(rusty_drive_core::locate::DOWNLOAD_PAGE);
     }
 
     pub fn poll_events(mut self: Pin<&mut Self>) {

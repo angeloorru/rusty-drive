@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use proton_drive_gui::tray::icons::{IconSet, decode_ico};
+use rusty_drive::tray::icons::{IconSet, decode_ico};
 
 const NAMES: [&str; 10] = [
     "Active",

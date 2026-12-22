@@ -2,7 +2,7 @@
 //! All UIDs, emails, and file
 //! names are placeholders.
 
-use proton_drive_core::parse;
+use rusty_drive_core::parse;
 
 #[test]
 fn list_nodes_with_result_names() {
@@ -18,7 +18,7 @@ fn list_nodes_with_result_names() {
         Some("report.odt"),
         "ok:true name value"
     );
-    assert_eq!(file.node_type, proton_drive_core::NodeType::File);
+    assert_eq!(file.node_type, rusty_drive_core::NodeType::File);
     assert_eq!(file.size, Some(54213), "totalStorageSize");
     assert_eq!(
         file.modification_time.as_deref(),
@@ -30,7 +30,7 @@ fn list_nodes_with_result_names() {
     );
 
     let folder = &nodes[1];
-    assert_eq!(folder.node_type, proton_drive_core::NodeType::Folder);
+    assert_eq!(folder.node_type, rusty_drive_core::NodeType::Folder);
     assert_eq!(folder.name.as_deref(), Some("Documents"));
 
     // ok:false names are undecryptable → addressed by UID, name is None.
@@ -79,6 +79,6 @@ fn sections_parse_as_remote_paths() {
     assert_eq!(paths.first().map(String::as_str), Some("/my-files"));
     // Every section path must be parseable by RemotePath.
     for p in &paths {
-        proton_drive_core::RemotePath::parse(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        rusty_drive_core::RemotePath::parse(p).unwrap_or_else(|e| panic!("{p}: {e}"));
     }
 }

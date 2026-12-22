@@ -1,8 +1,8 @@
-//! Typed wrapper around the official Proton Drive CLI.
+//! Typed wrapper around the official command-line client.
 //!
 //! The wrapper shells out to the official `proton-drive` binary (see
 //! `docs/cli-surface.md` for the probed command surface). It never speaks
-//! the Proton API directly, never handles credentials beyond passing them
+//! the cloud API directly, never handles credentials beyond passing them
 //! through to the CLI's own keyring storage, and never invokes permanent
 //! deletion (`filesystem delete`, `empty-trash` are refused at the API
 //! level by simply not existing here).

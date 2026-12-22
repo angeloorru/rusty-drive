@@ -16,7 +16,7 @@ pub fn in_flatpak() -> bool {
 pub enum LocationSource {
     /// Path configured by the user (app settings).
     Explicit,
-    /// `PDW_CLI_PATH` environment variable.
+    /// `RD_CLI_PATH` environment variable.
     Env,
     /// Found on `PATH`.
     Path,
@@ -37,7 +37,7 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolution order: explicit path, `PDW_CLI_PATH`, `PATH`, well-known
+/// Resolution order: explicit path, `RD_CLI_PATH`, `PATH`, well-known
 /// locations. Returns `None` when no usable binary is found.
 pub fn locate(explicit: Option<&Path>) -> Option<LocatedCli> {
     if let Some(p) = explicit {
@@ -49,7 +49,7 @@ pub fn locate(explicit: Option<&Path>) -> Option<LocatedCli> {
         }
     }
 
-    if let Some(raw) = env::var_os("PDW_CLI_PATH") {
+    if let Some(raw) = env::var_os("RD_CLI_PATH") {
         let p = PathBuf::from(raw);
         if is_executable(&p) {
             return Some(LocatedCli {

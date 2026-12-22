@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use proton_drive_core::mock::InMemoryCli;
-use proton_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
+use rusty_drive_core::mock::InMemoryCli;
+use rusty_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
 
 fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
     RemoteNode {
@@ -71,9 +71,9 @@ async fn arc_cli_delegates_every_method() {
         .upload(
             &[local],
             &RemotePath::root(),
-            &proton_drive_core::UploadOpts {
-                file_conflict: proton_drive_core::UploadFileStrategy::CreateNewRevision,
-                folder_conflict: proton_drive_core::UploadFolderStrategy::Merge,
+            &rusty_drive_core::UploadOpts {
+                file_conflict: rusty_drive_core::UploadFileStrategy::CreateNewRevision,
+                folder_conflict: rusty_drive_core::UploadFolderStrategy::Merge,
                 skip_thumbnails: true,
             },
         )
@@ -84,9 +84,9 @@ async fn arc_cli_delegates_every_method() {
         .download(
             &[RemotePath::root().join("docs").unwrap()],
             tmp.path(),
-            &proton_drive_core::DownloadOpts {
-                file_conflict: proton_drive_core::DownloadFileStrategy::Rename,
-                folder_conflict: proton_drive_core::DownloadFolderStrategy::Merge,
+            &rusty_drive_core::DownloadOpts {
+                file_conflict: rusty_drive_core::DownloadFileStrategy::Rename,
+                folder_conflict: rusty_drive_core::DownloadFolderStrategy::Merge,
             },
         )
         .await

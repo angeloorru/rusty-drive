@@ -5,7 +5,7 @@ name: Release
 # refreshes the signed pacman repository deployed to GitHub Pages. The
 # manifest's git source and the PKGBUILD must be pointed at this tag
 # first: bump `tag:` in
-# build-aux/io.github.angeloorru.rust-proton-drive.yml, `pkgver=` in
+# build-aux/io.github.angeloorru.rusty-drive.yml, `pkgver=` in
 # build-aux/PKGBUILD, the crate version and the metainfo release in the
 # same commit on main, wait for the flatpak CI to pass, then push the
 # tag. If the tested CLI version changed, bump `cli-tested.txt` too.
@@ -41,8 +41,8 @@ jobs:
       - name: Check manifest points at this tag
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          grep -qE "tag: ${GITHUB_REF_NAME}$" build-aux/io.github.angeloorru.rust-proton-drive.yml || {
-            echo "Manifest must pin tag ${GITHUB_REF_NAME} - bump build-aux/io.github.angeloorru.rust-proton-drive.yml on main first"
+          grep -qE "tag: ${GITHUB_REF_NAME}$" build-aux/io.github.angeloorru.rusty-drive.yml || {
+            echo "Manifest must pin tag ${GITHUB_REF_NAME} - bump build-aux/io.github.angeloorru.rusty-drive.yml on main first"
             exit 1
           }
 
@@ -57,18 +57,18 @@ jobs:
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --force-clean --disable-rofiles-fuse \
             --install-deps-from=flathub --repo=repo builddir \
-            build-aux/io.github.angeloorru.rust-proton-drive.yml
+            build-aux/io.github.angeloorru.rusty-drive.yml
 
       - name: Create flatpak bundle
         run: |
-          flatpak build-bundle repo "proton-drive-gui-${GITHUB_REF_NAME}.flatpak" \
-            io.github.angeloorru.rust-proton-drive
+          flatpak build-bundle repo "rusty-drive-${GITHUB_REF_NAME}.flatpak" \
+            io.github.angeloorru.rusty-drive
 
       - name: Upload bundle
         uses: actions/upload-artifact@v7
         with:
-          name: proton-drive-gui-flatpak
-          path: proton-drive-gui-*.flatpak
+          name: rusty-drive-flatpak
+          path: rusty-drive-*.flatpak
           retention-days: 1
 
   pacman:
@@ -115,10 +115,10 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:
-          name: proton-drive-gui-pacman
+          name: rusty-drive-pacman
           path: |
-            proton-drive-gui-*.pkg.tar.zst
-            proton-drive-gui-*.pkg.tar.zst.sig
+            rusty-drive-*.pkg.tar.zst
+            rusty-drive-*.pkg.tar.zst.sig
           retention-days: 1
 
   # Repo database for users who add this project's repository to
@@ -137,7 +137,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: proton-drive-gui-pacman
+          name: rusty-drive-pacman
           path: pkgs
 
       # repo-add ships in Ubuntu's pacman-package-manager. pacman
@@ -159,20 +159,20 @@ jobs:
           # it with pacman-key before their first install.
           gpg --armor --export "$GPG_SIGNING_KEY_ID" > site/signing-key.gpg
           cd site/x86_64
-          repo-add -s -k "$GPG_SIGNING_KEY_ID" proton-drive-gui.db.tar.gz *.pkg.tar.zst
+          repo-add -s -k "$GPG_SIGNING_KEY_ID" rusty-drive.db.tar.gz *.pkg.tar.zst
           # The Pages artifact cannot carry symlinks: replace repo-add's
-          # proton-drive-gui.db -> proton-drive-gui.db.tar.gz links with
+          # rusty-drive.db -> rusty-drive.db.tar.gz links with
           # real copies (--remove-destination drops the link first).
           # pacman detects the gzip content itself.
-          cp --remove-destination proton-drive-gui.db.tar.gz proton-drive-gui.db
-          cp --remove-destination proton-drive-gui.db.tar.gz.sig proton-drive-gui.db.sig
-          cp --remove-destination proton-drive-gui.files.tar.gz proton-drive-gui.files
-          cp --remove-destination proton-drive-gui.files.tar.gz.sig proton-drive-gui.files.sig
+          cp --remove-destination rusty-drive.db.tar.gz rusty-drive.db
+          cp --remove-destination rusty-drive.db.tar.gz.sig rusty-drive.db.sig
+          cp --remove-destination rusty-drive.files.tar.gz rusty-drive.files
+          cp --remove-destination rusty-drive.files.tar.gz.sig rusty-drive.files.sig
 
       - name: Upload repository
         uses: actions/upload-artifact@v7
         with:
-          name: proton-drive-gui-pacman-repo
+          name: rusty-drive-pacman-repo
           path: site
           retention-days: 1
 
@@ -189,7 +189,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: proton-drive-gui-pacman-repo
+          name: rusty-drive-pacman-repo
           path: site
 
       - uses: actions/configure-pages@v6
@@ -211,7 +211,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: proton-drive-gui-*
+          pattern: rusty-drive-*
           merge-multiple: true
           path: artifacts
 
@@ -226,8 +226,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            artifacts/proton-drive-gui-*.flatpak
-            artifacts/proton-drive-gui-*.pkg.tar.zst
-            artifacts/proton-drive-gui-*.pkg.tar.zst.sig
+            artifacts/rusty-drive-*.flatpak
+            artifacts/rusty-drive-*.pkg.tar.zst
+            artifacts/rusty-drive-*.pkg.tar.zst.sig
             artifacts/checksums.txt
           generate_release_notes: true

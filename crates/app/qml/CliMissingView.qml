@@ -16,7 +16,7 @@ Item {
         width: 520
 
         Text {
-            text: qsTr("Proton Drive CLI not found")
+            text: qsTr("Command-line client not found")
             font.pixelSize: 24
             anchors.horizontalCenter: parent.horizontalCenter
         }
@@ -26,7 +26,7 @@ Item {
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             color: "#555"
-            text: qsTr("This app is a graphical interface for the official Proton Drive CLI. Please install the CLI first and try again, or point the app at an already installed binary.")
+            text: qsTr("This app is a graphical interface for the official command-line client. Please install the client first and try again, or point the app at an already installed binary.")
         }
 
         Row {

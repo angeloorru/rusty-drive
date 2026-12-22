@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use proton_drive_core::{DriveCli, NodeType, RemotePath};
+use rusty_drive_core::{DriveCli, NodeType, RemotePath};
 use tracing::{debug, warn};
 
 use crate::model::{LocalStat, RelPath, RemoteStat};
@@ -74,9 +74,9 @@ pub struct RemoteScan {
 
 /// Offline-class failure: the CLI reported a network error, or it hung
 /// until the command timeout (blackholed network: no RST, no refused).
-fn is_offline(e: &proton_drive_core::Error) -> bool {
-    e.kind() == Some(proton_drive_core::CliErrorKind::Offline)
-        || matches!(e, proton_drive_core::Error::Timeout)
+fn is_offline(e: &rusty_drive_core::Error) -> bool {
+    e.kind() == Some(rusty_drive_core::CliErrorKind::Offline)
+        || matches!(e, rusty_drive_core::Error::Timeout)
 }
 
 /// Recursively scan the remote subtree rooted at `remote_root`.
@@ -133,10 +133,10 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                 Ok(children) => children,
                 Err(e) => {
                     // Retry throttled listings a few times with backoff
-                    // (parallel scans trip Proton's rate limits); any
+                    // (parallel scans trip the service rate limits); any
                     // other failure makes the scan incomplete, the
                     // planner must not plan deletes or moves from it.
-                    if e.kind() == Some(proton_drive_core::CliErrorKind::Throttled) {
+                    if e.kind() == Some(rusty_drive_core::CliErrorKind::Throttled) {
                         let mut ok = None;
                         let mut offline = is_offline(&e);
                         for attempt in 0..3u64 {

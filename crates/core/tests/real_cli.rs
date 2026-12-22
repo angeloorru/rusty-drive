@@ -4,7 +4,7 @@
 //! real Drive. Run with:
 //!
 //! ```sh
-//! PDW_REAL_CLI=1 cargo test -p proton-drive-core --test real_cli -- --ignored --nocapture
+//! RD_REAL_CLI=1 cargo test -p rusty-drive-core --test real_cli -- --ignored --nocapture
 //! ```
 //!
 //! Safety rules: uniquely named folder under `/my-files`, trash-only
@@ -13,13 +13,13 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proton_drive_core::{DownloadOpts, DriveCli, RemotePath, UploadOpts, locate};
+use rusty_drive_core::{DownloadOpts, DriveCli, RemotePath, UploadOpts, locate};
 
-fn cli() -> Option<proton_drive_core::SubprocessCli> {
+fn cli() -> Option<rusty_drive_core::SubprocessCli> {
     match locate::locate(None) {
         Some(located) => {
             println!("using CLI at {}", located.path.display());
-            Some(proton_drive_core::SubprocessCli::new(located.path))
+            Some(rusty_drive_core::SubprocessCli::new(located.path))
         }
         None => {
             println!("SKIP: proton-drive binary not found");
@@ -28,7 +28,7 @@ fn cli() -> Option<proton_drive_core::SubprocessCli> {
     }
 }
 
-async fn roundtrip() -> proton_drive_core::Result<()> {
+async fn roundtrip() -> rusty_drive_core::Result<()> {
     let Some(cli) = cli() else { return Ok(()) };
 
     cli.version().await?;
@@ -107,7 +107,7 @@ async fn roundtrip() -> proton_drive_core::Result<()> {
             "move not visible in target folder: {children:?}"
         );
 
-        proton_drive_core::Result::Ok(())
+        rusty_drive_core::Result::Ok(())
     };
 
     let result = body.await;

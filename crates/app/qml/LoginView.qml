@@ -14,7 +14,7 @@ Item {
         width: 520
 
         Text {
-            text: qsTr("Proton Drive")
+            text: qsTr("Rusty Drive")
             font.pixelSize: 30
             anchors.horizontalCenter: parent.horizontalCenter
         }
@@ -24,12 +24,12 @@ Item {
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             color: "#555"
-            text: qsTr("Sign in with your Proton account. Your browser opens for sign-in; your password never enters this app. The session is stored securely in your system keyring.")
+            text: qsTr("Sign in to sync your folder. Your browser opens for sign-in; your password never enters this app. The session is stored securely in your system keyring.")
         }
 
         Button {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: root.ui.busy ? qsTr("Waiting for sign-in…") : qsTr("Sign in with Proton")
+            text: root.ui.busy ? qsTr("Waiting for sign-in…") : qsTr("Sign in")
             enabled: !root.ui.busy
             onClicked: root.appController.beginLogin()
         }
@@ -64,7 +64,7 @@ Item {
 
         Text {
             visible: root.ui.cli_freshness === "outdated"
-            text: qsTr("The Proton Drive CLI %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+            text: qsTr("The installed command-line client %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
             color: "#b00020"
             width: parent.width
             wrapMode: Text.WordWrap

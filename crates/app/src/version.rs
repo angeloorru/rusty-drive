@@ -1,4 +1,4 @@
-//! CLI version freshness: which official Proton Drive CLI version this
+//! CLI version freshness: which official Rusty Drive CLI version this
 //! build was tested against, and how the installed version compares.
 //!
 //! The tested version comes from the repo-root `cli-tested.txt`, embedded

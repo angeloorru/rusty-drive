@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use proton_drive_sync::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
-use proton_drive_sync::plan::{PlanInput, plan};
+use rusty_drive_sync::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
+use rusty_drive_sync::plan::{PlanInput, plan};
 
 fn lstat(is_dir: bool, size: u64, mtime_ms: i64) -> LocalStat {
     LocalStat {

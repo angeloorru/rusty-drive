@@ -30,7 +30,7 @@ fn main() {
     println!("cargo:rustc-env=PDW_CLI_TESTED_VERSION={tested}");
 
     let builder =
-        CxxQtBuilder::new_qml_module(QmlModule::new("org.rustproton.drivegui").qml_files([
+        CxxQtBuilder::new_qml_module(QmlModule::new("org.rustydrive.drivegui").qml_files([
             "qml/Main.qml",
             "qml/CliMissingView.qml",
             "qml/KeyringHelpView.qml",

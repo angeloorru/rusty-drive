@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use proton_drive_core::mock::InMemoryCli;
-use proton_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
-use proton_drive_sync::execute::{Executor, move_into_place};
-use proton_drive_sync::model::{Op, RelPath};
+use rusty_drive_core::mock::InMemoryCli;
+use rusty_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
+use rusty_drive_sync::execute::{Executor, move_into_place};
+use rusty_drive_sync::model::{Op, RelPath};
 
 fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
     RemoteNode {
@@ -250,7 +250,7 @@ async fn failing_cli_call_propagates() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    cli.fail_next([proton_drive_core::CliErrorKind::Generic])
+    cli.fail_next([rusty_drive_core::CliErrorKind::Generic])
         .await;
     let err = ex
         .apply(&[Op::CreateRemoteDir {
@@ -261,7 +261,7 @@ async fn failing_cli_call_propagates() {
     assert!(
         matches!(
             err,
-            proton_drive_sync::Error::Core(proton_drive_core::Error::CliFailed { .. })
+            rusty_drive_sync::Error::Core(rusty_drive_core::Error::CliFailed { .. })
         ),
         "{err:?}"
     );
@@ -275,7 +275,7 @@ fn copy_tree_copies_recursively() {
     std::fs::write(from.join("sub/a.txt"), b"x").unwrap();
     std::fs::write(from.join("top.txt"), b"y").unwrap();
     let to = temp.path().join("to");
-    proton_drive_sync::execute::copy_tree(&from, &to).unwrap();
+    rusty_drive_sync::execute::copy_tree(&from, &to).unwrap();
     assert_eq!(std::fs::read(to.join("sub/a.txt")).unwrap(), b"x");
     assert_eq!(std::fs::read(to.join("top.txt")).unwrap(), b"y");
     let _ = Path::new("");

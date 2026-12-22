@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
-use proton_drive_gui::cxxqt_object::qobject::QObject;
+use rusty_drive::cxxqt_object::qobject::QObject;
 
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "proton_drive_gui=info".into()),
+                .unwrap_or_else(|_| "rusty_drive=info".into()),
         )
         .init();
 
@@ -26,7 +26,7 @@ fn main() {
     if std::env::args().any(|a| a == "--minimized") {
         // SAFETY: set before any Qt object exists; single-threaded startup.
         unsafe {
-            std::env::set_var("PDW_START_MINIMIZED", "1");
+            std::env::set_var("RD_START_MINIMIZED", "1");
         }
     }
 
@@ -46,7 +46,7 @@ fn main() {
         match take_instance_lock() {
             Some(lock) => Some(lock),
             None => {
-                eprintln!("another instance of Proton Drive is already running");
+                eprintln!("another instance of Rusty Drive is already running");
                 std::process::exit(0);
             }
         }
@@ -56,9 +56,9 @@ fn main() {
     // Explicit names so Qt's state/config machinery uses sane paths
     // (otherwise artifacts like "<app>staterc" appear with default names).
     app.pin_mut()
-        .set_organization_name(&QString::from("rustproton"));
+        .set_organization_name(&QString::from("rustydrive"));
     app.pin_mut()
-        .set_application_name(&QString::from("proton-drive-gui"));
+        .set_application_name(&QString::from("rusty-drive"));
     // Close-to-tray: Main.qml vetoes window closes and hides instead, so
     // the default quit-on-last-window-closed never fires.
     let mut engine = QQmlApplicationEngine::new();
@@ -95,7 +95,7 @@ fn main() {
             })
             .release();
         engine.as_mut().load(&QUrl::from(
-            "qrc:/qt/qml/org/rustproton/drivegui/qml/Main.qml",
+            "qrc:/qt/qml/org/rustydrive/drivegui/qml/Main.qml",
         ));
 
         // Root object creation happens during load(); pump briefly to let
@@ -125,7 +125,7 @@ fn main() {
             engine_pin.set_output_warnings_to_standard_error(true);
         }
         engine.as_mut().load(&QUrl::from(
-            "qrc:/qt/qml/org/rustproton/drivegui/qml/Main.qml",
+            "qrc:/qt/qml/org/rustydrive/drivegui/qml/Main.qml",
         ));
     }
     app.pin_mut().exec();
@@ -140,7 +140,7 @@ fn take_instance_lock() -> Option<std::fs::File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let path = dir.join("proton-drive-gui.lock");
+    let path = dir.join("rusty-drive.lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

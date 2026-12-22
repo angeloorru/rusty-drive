@@ -1,10 +1,10 @@
 [package]
-name = "proton-drive-core"
+name = "rusty-drive-core"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Typed wrapper around the official Proton Drive CLI"
+description = "Typed wrapper around the official command-line client"
 
 [dependencies]
 serde_json.workspace = true

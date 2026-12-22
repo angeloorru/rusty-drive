@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Mock Proton Drive CLI for subprocess-level tests.
-# Behavior selected by the PDW_MOCK_SCENARIO environment variable.
+# Behavior selected by the RD_MOCK_SCENARIO environment variable.
 set -u
 
-case "${PDW_MOCK_SCENARIO:-ok}" in
+case "${RD_MOCK_SCENARIO:-ok}" in
   ok)
     echo '{"uid":"n1","type":"folder","name":"my-files"}'
     exit 0 ;;
@@ -33,19 +33,19 @@ case "${PDW_MOCK_SCENARIO:-ok}" in
     sleep 0.1
     exit 0 ;;
   # Argv-aware mock for app-level tests: behaves like a real CLI enough
-  # for initialize()/login/sync. PDW_MOCK_VERSION selects the reported
-  # version, PDW_MOCK_AUTH=error makes the liveness probe unauthenticated.
+  # for initialize()/login/sync. RD_MOCK_VERSION selects the reported
+  # version, RD_MOCK_AUTH=error makes the liveness probe unauthenticated.
   drive)
     case "${1:-}" in
       version)
-        echo "Proton Drive CLI cli-drive@${PDW_MOCK_VERSION:-0.9.0}+75612299"
+        echo "Proton Drive CLI cli-drive@${RD_MOCK_VERSION:-0.9.0}+75612299"
         echo "Proton Drive SDK js@0.22.2+75612299"
         exit 0 ;;
       auth)
         if [ "${2:-}" = "logout" ]; then
           exit 0
         fi
-        if [ "${PDW_MOCK_AUTH:-ok}" = "error" ]; then
+        if [ "${RD_MOCK_AUTH:-ok}" = "error" ]; then
           echo 'You need to login first' >&2
           exit 1
         fi
@@ -55,7 +55,7 @@ case "${PDW_MOCK_SCENARIO:-ok}" in
       filesystem)
         # The liveness probe is `filesystem info`: mirror the real CLI,
         # which exits 1 with "You need to login first" when signed out.
-        if [ "${PDW_MOCK_AUTH:-ok}" = "error" ]; then
+        if [ "${RD_MOCK_AUTH:-ok}" = "error" ]; then
           echo 'You need to login first' >&2
           exit 1
         fi
@@ -84,6 +84,6 @@ case "${PDW_MOCK_SCENARIO:-ok}" in
         exit 2 ;;
     esac ;;
   *)
-    echo "unknown scenario: $PDW_MOCK_SCENARIO" >&2
+    echo "unknown scenario: $RD_MOCK_SCENARIO" >&2
     exit 2 ;;
 esac

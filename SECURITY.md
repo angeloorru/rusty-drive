@@ -52,14 +52,13 @@ In scope:
 
 Out of scope:
 
-- the official Proton Drive CLI and Proton's infrastructure: report
-  those to Proton
+- the official command-line client and its infrastructure: report
+  those to the vendor
 - the Qt, cxx-qt, ksni, zbus and notify stacks: report those to their
   own projects
 - issues that require physical access to the machine or an already
   compromised user account
-- social engineering, and the security of the user's Proton account
-  itself
+- social engineering, and the security of the user's account itself
 
 ## Security design
 
@@ -67,8 +66,8 @@ The app is a single-user desktop wrapper and keeps its attack surface
 small:
 
 - **No network endpoints, no telemetry.** Every remote operation is
-  a spawn of the official Proton Drive CLI; the app itself opens no
-  sockets to Proton. Authentication is entirely the CLI's business:
+  a spawn of the official command-line client; the app itself opens no
+  sockets. Authentication is entirely the client's business:
   the session lives in the system keyring (Secret Service) and is
   never written to app files.
 - **No secrets in app files.** The config file stores only a CLI path
@@ -78,7 +77,7 @@ small:
   `PATH` or via an explicit user setting; its JSON output is schema
   validated before use, and its failures are classified by stderr.
 - **Deletions are never permanent on the app's side.** Remote nodes
-  are only ever moved to Proton trash. A remote-originated deletion
+  are only ever moved to the cloud trash. A remote-originated deletion
   removes the local copy only after a complete scan confirms it, and
   a locally modified file is never destroyed by a remote deletion.
   Initial syncs and account switches never delete anything.

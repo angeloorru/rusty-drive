@@ -1,7 +1,7 @@
 //! Unit tests for UI state serialization and settings persistence.
 
-use proton_drive_gui::settings::Settings;
-use proton_drive_gui::uistate::{Screen, SyncState, UiState, tray_status};
+use rusty_drive::settings::Settings;
+use rusty_drive::uistate::{Screen, SyncState, UiState, tray_status};
 
 #[test]
 fn ui_state_roundtrips_and_uses_snake_case() {
@@ -13,7 +13,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         cli_version: Some("0.8.0".into()),
         cli_untested: false,
         cli_tested: Some("0.9.0".into()),
-        cli_freshness: Some(proton_drive_gui::version::CliFreshness::Outdated),
+        cli_freshness: Some(rusty_drive::version::CliFreshness::Outdated),
         sync: None,
     };
     let json = state.to_json();
@@ -30,7 +30,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
     assert!(parsed.busy);
     assert_eq!(
         parsed.cli_freshness,
-        Some(proton_drive_gui::version::CliFreshness::Outdated)
+        Some(rusty_drive::version::CliFreshness::Outdated)
     );
 }
 
@@ -40,7 +40,7 @@ fn tested_cli_constant_matches_the_pin_file() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli-tested.txt"),
     )
     .unwrap();
-    assert_eq!(proton_drive_gui::version::CLI_TESTED_VERSION, pinned.trim());
+    assert_eq!(rusty_drive::version::CLI_TESTED_VERSION, pinned.trim());
 }
 
 #[test]
@@ -150,17 +150,17 @@ fn settings_roundtrip_persists_to_config_dir() {
 
     let settings = Settings {
         cli_path: Some("/usr/bin/proton-drive".into()),
-        local_root: Some("/home/test/ProtonDrive".into()),
+        local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
         conflict_policy: Some("keep_both".into()),
     };
-    proton_drive_gui::settings::save(&settings).unwrap();
-    let loaded = proton_drive_gui::settings::load();
+    rusty_drive::settings::save(&settings).unwrap();
+    let loaded = rusty_drive::settings::load();
     assert_eq!(loaded.cli_path.as_deref(), Some("/usr/bin/proton-drive"));
 
     // Saving again (atomic rename over existing file) keeps working.
-    proton_drive_gui::settings::save(&Settings::default()).unwrap();
-    assert_eq!(proton_drive_gui::settings::load().cli_path, None);
+    rusty_drive::settings::save(&Settings::default()).unwrap();
+    assert_eq!(rusty_drive::settings::load().cli_path, None);
 }
 
 /// Tiny guard to restore an env var when dropped (no external deps).
@@ -190,13 +190,9 @@ fn invalid_config_falls_back_to_defaults() {
     unsafe { std::env::set_var("XDG_CONFIG_HOME", temp.path()) };
     let _restore = defer::restore_env(old, "XDG_CONFIG_HOME");
 
-    std::fs::create_dir_all(temp.path().join("proton-drive-gui")).unwrap();
-    std::fs::write(
-        temp.path().join("proton-drive-gui/config.json"),
-        "{not json",
-    )
-    .unwrap();
-    let loaded = proton_drive_gui::settings::load();
+    std::fs::create_dir_all(temp.path().join("rusty-drive")).unwrap();
+    std::fs::write(temp.path().join("rusty-drive/config.json"), "{not json").unwrap();
+    let loaded = rusty_drive::settings::load();
     assert_eq!(loaded.cli_path, None);
     assert_eq!(loaded.local_root, None);
 }

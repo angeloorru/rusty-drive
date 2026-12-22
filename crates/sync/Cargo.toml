@@ -1,13 +1,13 @@
 [package]
-name = "proton-drive-sync"
+name = "rusty-drive-sync"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Two-way sync engine between a local folder and Proton Drive"
+description = "Two-way sync engine between a local folder and the cloud"
 
 [dependencies]
-proton-drive-core = { path = "../core" }
+rusty-drive-core = { path = "../core" }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

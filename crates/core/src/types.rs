@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// Version banner of the CLI (`proton-drive version`):
-/// `Proton Drive CLI cli-drive@0.9.0+75612299` / `Proton Drive SDK js@0.22.2+75612299`.
+/// The official client banner, e.g. `cli-drive@0.9.0+75612299` / `js@0.22.2+75612299`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliVersion {
     pub cli: String,

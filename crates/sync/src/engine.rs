@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use proton_drive_core::{DriveCli, RemotePath};
+use rusty_drive_core::{DriveCli, RemotePath};
 use tracing::{debug, warn};
 
 use crate::execute::Executor;

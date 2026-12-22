@@ -1,20 +1,20 @@
 //! Subprocess-level tests: drive the real spawn/kill/parse machinery against
 //! the mock CLI script (`tests/fixtures/cli/mock-cli.sh`). No network, no
-//! Proton account.
+//! real account.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use proton_drive_core::{CliErrorKind, DriveCli, Error, RemotePath, SubprocessCli};
+use rusty_drive_core::{CliErrorKind, DriveCli, Error, RemotePath, SubprocessCli};
 
 fn mock_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli/mock-cli.sh")
 }
 
 fn mock_cli(scenario: &str) -> SubprocessCli {
-    let mut env = proton_drive_core::subprocess::CliEnv::default();
+    let mut env = rusty_drive_core::subprocess::CliEnv::default();
     env.extra_env
-        .push(("PDW_MOCK_SCENARIO".into(), scenario.into()));
+        .push(("RD_MOCK_SCENARIO".into(), scenario.into()));
     SubprocessCli::new(mock_path()).with_env(env)
 }
 
@@ -24,13 +24,13 @@ async fn list_parses_nodes() {
     let nodes = cli.list(&RemotePath::root()).await.unwrap();
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[0].name.as_deref(), Some("a.txt"));
-    assert_eq!(nodes[0].node_type, proton_drive_core::NodeType::File);
+    assert_eq!(nodes[0].node_type, rusty_drive_core::NodeType::File);
     assert_eq!(
         nodes[0].modification_time.as_deref(),
         Some("2026-01-01T00:00:00.000Z")
     );
     assert_eq!(nodes[1].name.as_deref(), Some("docs"));
-    assert_eq!(nodes[1].node_type, proton_drive_core::NodeType::Folder);
+    assert_eq!(nodes[1].node_type, rusty_drive_core::NodeType::Folder);
 }
 
 #[tokio::test]
@@ -107,9 +107,9 @@ async fn version_parses_leniently_from_any_output() {
 // ---- argv-aware `drive` scenario: one trait method per test ----
 
 fn drive_cli() -> SubprocessCli {
-    let mut env = proton_drive_core::subprocess::CliEnv::default();
+    let mut env = rusty_drive_core::subprocess::CliEnv::default();
     env.extra_env
-        .push(("PDW_MOCK_SCENARIO".into(), "drive".into()));
+        .push(("RD_MOCK_SCENARIO".into(), "drive".into()));
     SubprocessCli::new(mock_path()).with_env(env)
 }
 
@@ -139,9 +139,9 @@ async fn upload_and_download_parse_summaries() {
     let tmp = tempfile::tempdir().unwrap();
     let local = tmp.path().join("a.txt");
     std::fs::write(&local, b"hello").unwrap();
-    let opts = proton_drive_core::UploadOpts {
-        file_conflict: proton_drive_core::UploadFileStrategy::CreateNewRevision,
-        folder_conflict: proton_drive_core::UploadFolderStrategy::Merge,
+    let opts = rusty_drive_core::UploadOpts {
+        file_conflict: rusty_drive_core::UploadFileStrategy::CreateNewRevision,
+        folder_conflict: rusty_drive_core::UploadFolderStrategy::Merge,
         skip_thumbnails: true,
     };
     let summary = drive_cli()
@@ -150,9 +150,9 @@ async fn upload_and_download_parse_summaries() {
         .unwrap();
     assert!(summary.ok(), "{summary:?}");
 
-    let dopts = proton_drive_core::DownloadOpts {
-        file_conflict: proton_drive_core::DownloadFileStrategy::Rename,
-        folder_conflict: proton_drive_core::DownloadFolderStrategy::Merge,
+    let dopts = rusty_drive_core::DownloadOpts {
+        file_conflict: rusty_drive_core::DownloadFileStrategy::Rename,
+        folder_conflict: rusty_drive_core::DownloadFolderStrategy::Merge,
     };
     let summary = drive_cli()
         .download(
@@ -241,15 +241,15 @@ async fn flatpak_host_spawn_forwards_env_and_runs() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let _guard = PathGuard::prepend(tmp.path());
 
-    let env = proton_drive_core::subprocess::CliEnv {
+    let env = rusty_drive_core::subprocess::CliEnv {
         credentials_store: Some("pass".into()),
         cache_dir: Some(PathBuf::from("/cache/x")),
         log_level: None,
-        extra_env: vec![("PDW_MOCK_SCENARIO".into(), "drive".into())],
+        extra_env: vec![("RD_MOCK_SCENARIO".into(), "drive".into())],
     };
     let cli = SubprocessCli::new(mock_path())
         .with_env(env)
-        .with_spawn_mode(proton_drive_core::subprocess::SpawnMode::FlatpakHost);
+        .with_spawn_mode(rusty_drive_core::subprocess::SpawnMode::FlatpakHost);
 
     let node = cli.info(&RemotePath::root()).await.unwrap();
     assert_eq!(node.uid, "n1");
@@ -264,10 +264,7 @@ async fn flatpak_host_spawn_forwards_env_and_runs() {
         log.contains("--env=PROTON_DRIVE_CACHE_DIR=/cache/x\n"),
         "log: {log}"
     );
-    assert!(
-        log.contains("--env=PDW_MOCK_SCENARIO=drive\n"),
-        "log: {log}"
-    );
+    assert!(log.contains("--env=RD_MOCK_SCENARIO=drive\n"), "log: {log}");
     assert!(
         log.contains(&mock_path().display().to_string()),
         "log: {log}"
@@ -280,7 +277,7 @@ async fn flatpak_host_spawn_missing_launcher_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let _guard = PathGuard::prepend(tmp.path());
     let cli = SubprocessCli::new(mock_path())
-        .with_spawn_mode(proton_drive_core::subprocess::SpawnMode::FlatpakHost);
+        .with_spawn_mode(rusty_drive_core::subprocess::SpawnMode::FlatpakHost);
     let err = cli.info(&RemotePath::root()).await.unwrap_err();
     assert!(matches!(err, Error::Launch(_)), "got: {err:?}");
 }
