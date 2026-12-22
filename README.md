@@ -4,9 +4,9 @@ Sync client for Proton Drive, built in Rust with Qt 6: pick a
 folder on your computer (e.g. `~/Drive`) and it becomes a **two-way synced
 folder** — add, edit, rename, or delete files with Dolphin (or any file
 manager) and the changes mirror to Proton Drive; changes from your other
-devices appear in the folder. The app itself lives in the **system tray**:
-a purple "P" icon with a small spinner while syncing and a red "!" on
-errors.
+devices appear in the folder. The app itself lives in the **system tray**,
+showing the official Proton Drive status icons (synchronized / syncing /
+error, plus the inactive logo when signed out).
 
 It is a wrapper around the official [Proton Drive
 CLI](https://proton.me/download/drive/cli) — all transfers, encryption,
@@ -17,7 +17,8 @@ sync engine, the tray indicator, and the GUI.
 
 - **Two-way sync** of a local folder with any Proton Drive folder (or the
   whole drive root, `/my-files`)
-- **Tray indicator** with live status: idle / syncing (spinner) / error (!)
+- **Tray indicator** with live status — inactive / synchronized /
+  synchronizing / error — using the official Proton Drive tray icons
 - **Safe by design**:
   - deletions are trash-only (local XDG trash, remote Proton trash) —
     nothing is ever permanently deleted
@@ -112,6 +113,20 @@ rm -rf ~/.local/state/proton-drive-cli \
 Your **synced folder and its contents are your data** — they are never
 removed by the app, and are kept by the steps above unless you delete the
 folder yourself.
+
+## Icons
+
+The app logo and tray icons come from the official
+[Proton Drive Windows app](https://github.com/ProtonDriveApps/windows-drive)
+(GPL-3.0-or-later); see
+[resources/icons/ATTRIBUTION.md](resources/icons/ATTRIBUTION.md).
+
+## License
+
+This project is licensed under the GNU General Public License,
+version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+"Proton", "Proton Drive", and the Proton logo are trademarks of
+Proton AG.
 
 ## How it works (crates)
 
