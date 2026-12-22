@@ -354,9 +354,7 @@ impl DriveCli for SubprocessCli {
 fn check_uid_results(v: &serde_json::Value) -> Result<()> {
     let results = parse::uid_results(v)?;
     if let Some((uid, _)) = results.iter().find(|(_, ok)| !ok) {
-        return Err(Error::Other(format!(
-            "CLI reported failure for node {uid}"
-        )));
+        return Err(Error::Other(format!("CLI reported failure for node {uid}")));
     }
     Ok(())
 }
@@ -481,8 +479,7 @@ mod tests {
 
     #[test]
     fn uid_results_failure_is_an_error() {
-        let ok: serde_json::Value =
-            serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
+        let ok: serde_json::Value = serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
         assert!(check_uid_results(&ok).is_ok());
         let partial: serde_json::Value =
             serde_json::from_str(r#"[{"uid":"u1","ok":true},{"uid":"u2","ok":false}]"#).unwrap();

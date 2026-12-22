@@ -1,7 +1,9 @@
 //! Unit tests for UI state serialization and settings persistence.
 
 use rusty_drive::settings::Settings;
-use rusty_drive::uistate::{Screen, SyncState, UiState, tray_status};
+use rusty_drive::uistate::{
+    Screen, SyncPhase, SyncState, SyncStatus, TrayStatus, UiState, tray_status,
+};
 
 #[test]
 fn ui_state_roundtrips_and_uses_snake_case() {
@@ -53,86 +55,117 @@ fn default_state_is_loading() {
 
 #[test]
 fn tray_status_maps_sync_state() {
-    let state_with = |status: &str, detail: Option<&str>| UiState {
+    let state_with = |status: SyncStatus, phase: Option<SyncPhase>, detail: Option<&str>| UiState {
         sync: Some(SyncState {
-            status: status.into(),
+            status,
+            phase,
             last_result: detail.map(|d| d.into()),
             ..Default::default()
         }),
         ..Default::default()
     };
-
-    assert_eq!(tray_status(&UiState::default()), Some("inactive"));
-    let busy = UiState {
-        busy: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        tray_status(&busy),
-        Some("active"),
-        "sign-in in progress shows the active icon"
-    );
-    assert_eq!(
-        tray_status(&state_with("running", Some("Up to date"))),
-        Some("synchronized")
-    );
-    assert_eq!(
-        tray_status(&state_with("running", Some("Applied 3 operations"))),
-        Some("synchronizing")
-    );
-    let settled = |status: &str, detail: Option<&str>| UiState {
+    let settled = |status: SyncStatus, detail: Option<&str>| UiState {
         sync: Some(SyncState {
-            status: status.into(),
+            status,
             last_result: detail.map(|d| d.into()),
             settled: true,
             ..Default::default()
         }),
         ..Default::default()
     };
+
+    assert_eq!(tray_status(&UiState::default()), Some(TrayStatus::Inactive));
+    let busy = UiState {
+        busy: true,
+        ..Default::default()
+    };
     assert_eq!(
-        tray_status(&settled("running", Some("Applied 3 operations"))),
-        Some("synchronized"),
+        tray_status(&busy),
+        Some(TrayStatus::Active),
+        "sign-in in progress shows the active icon"
+    );
+    assert_eq!(
+        tray_status(&settled(SyncStatus::Running, Some("Up to date"))),
+        Some(TrayStatus::Synchronized)
+    );
+    assert_eq!(
+        tray_status(&state_with(
+            SyncStatus::Running,
+            None,
+            Some("Applied 3 operations")
+        )),
+        Some(TrayStatus::Synchronizing)
+    );
+    assert_eq!(
+        tray_status(&settled(SyncStatus::Running, Some("Applied 3 operations"))),
+        Some(TrayStatus::Synchronized),
         "a verified settled batch shows synchronized even with the applied detail"
     );
     assert_eq!(
         tray_status(&state_with(
-            "syncing",
+            SyncStatus::Syncing,
+            Some(SyncPhase::Apply),
             Some("Applying… 2 operations so far")
         )),
-        Some("synchronizing")
+        Some(TrayStatus::Synchronizing)
     );
     assert_eq!(
-        tray_status(&state_with("syncing", Some("Scanning…"))),
+        tray_status(&state_with(
+            SyncStatus::Syncing,
+            Some(SyncPhase::Scan),
+            Some("Scanning…")
+        )),
         None,
         "a pure scan leaves the tray untouched"
     );
     assert_eq!(
-        tray_status(&state_with("syncing", Some("Syncing…"))),
-        Some("synchronizing"),
+        tray_status(&state_with(
+            SyncStatus::Syncing,
+            Some(SyncPhase::Apply),
+            Some("Syncing…")
+        )),
+        Some(TrayStatus::Synchronizing),
         "a local-change pass shows the synchronizing icon immediately"
     );
     assert_eq!(
         tray_status(&state_with(
-            "offline",
+            SyncStatus::Offline,
+            None,
             Some("Offline, will retry automatically")
         )),
-        Some("offline")
+        Some(TrayStatus::Offline)
     );
     assert_eq!(
         tray_status(&state_with(
-            "warning",
+            SyncStatus::Warning,
+            None,
             Some("Last remote scan incomplete, retrying")
         )),
-        Some("warning")
+        Some(TrayStatus::Warning)
     );
     assert_eq!(
-        tray_status(&state_with("error", Some("boom"))),
-        Some("error")
+        tray_status(&state_with(SyncStatus::Error, None, Some("boom"))),
+        Some(TrayStatus::Error)
     );
     assert_eq!(
-        tray_status(&state_with("unconfigured", None)),
-        Some("inactive")
+        tray_status(&state_with(SyncStatus::Unconfigured, None, None)),
+        Some(TrayStatus::Inactive)
     );
+}
+
+#[test]
+fn sync_state_serializes_snake_case_status_and_phase() {
+    let state = UiState {
+        sync: Some(SyncState {
+            status: SyncStatus::Syncing,
+            phase: Some(SyncPhase::Scan),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let json = state.to_json();
+    assert!(json.contains("\"status\":\"syncing\""), "json: {json}");
+    assert!(json.contains("\"phase\":\"scan\""), "json: {json}");
 }
 
 /// Serializes tests that mutate XDG_CONFIG_HOME.

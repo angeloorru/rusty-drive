@@ -5,8 +5,8 @@ Item {
     id: root
 
     required property var appController
-    property string stateJson: "{}"
-    property var ui: JSON.parse(root.stateJson)
+    property var appState: ({})
+    property var ui: root.appState || ({})
 
     Column {
         anchors.centerIn: parent

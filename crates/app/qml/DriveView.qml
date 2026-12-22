@@ -12,8 +12,8 @@ Item {
     id: root
 
     required property var appController
-    property string stateJson: "{}"
-    property var ui: JSON.parse(root.stateJson)
+    property var appState: ({})
+    property var ui: root.appState || ({})
     property var sync: root.ui.sync || ({})
     property string pendingLocalPath: ""
     property string pendingRemotePath: "/my-files"
@@ -21,75 +21,111 @@ Item {
     // Problem states show the warning glyph instead of a green check.
     property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning"
 
+    // Shared form for the setup and "Change…" panels.
+    component SyncPairForm: Column {
+        id: form
+        width: 480
+        spacing: 16
+
+        property string heading
+        property string description: ""
+        property bool showCancel: false
+        property string localPath: ""
+        property string remotePath: "/my-files"
+        property string errorText: ""
+        property int headingPixelSize: 22
+
+        signal localEdited(string value)
+        signal remoteEdited(string value)
+        signal browseRequested()
+        signal submitted(string local, string remote)
+        signal cancelled()
+
+        Text {
+            text: form.heading
+            font.pixelSize: form.headingPixelSize
+            anchors.horizontalCenter: parent.horizontalCenter
+        }
+        Text {
+            visible: form.description.length > 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            color: "#555"
+            text: form.description
+        }
+        Row {
+            spacing: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            TextField {
+                width: 340
+                text: form.localPath
+                placeholderText: qsTr("Local folder, e.g. /home/you/Drive")
+                onTextChanged: form.localEdited(text)
+            }
+            Button {
+                text: qsTr("Choose…")
+                onClicked: form.browseRequested()
+            }
+        }
+        Row {
+            spacing: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            TextField {
+                width: 340
+                text: form.remotePath
+                placeholderText: qsTr("Remote folder, e.g. /my-files/Synced")
+                onTextChanged: form.remoteEdited(text)
+            }
+            Button {
+                text: qsTr("Use whole My Files")
+                onClicked: form.remoteEdited("/my-files")
+            }
+        }
+        Label {
+            visible: form.errorText.length > 0
+            text: form.errorText
+            color: "#b00020"
+            wrapMode: Text.WordWrap
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+        }
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 8
+            Button {
+                text: qsTr("Start syncing")
+                enabled: form.localPath.length > 0 && form.remotePath.length > 0
+                onClicked: form.submitted(form.localPath, form.remotePath)
+            }
+            Button {
+                visible: form.showCancel
+                text: qsTr("Cancel")
+                onClicked: form.cancelled()
+            }
+        }
+    }
+
     // ---- Setup: choose the local folder + remote folder ----
     Rectangle {
         visible: root.sync.status === "unconfigured"
         anchors.fill: parent
         color: "transparent"
 
-        Column {
+        SyncPairForm {
             anchors.centerIn: parent
-            spacing: 16
-            width: 480
-
-            Text {
-                text: qsTr("Sync a folder with Rusty Drive")
-                font.pixelSize: 24
-                anchors.horizontalCenter: parent.horizontalCenter
-            }
-            Text {
-                width: parent.width
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-                color: "#555"
-                text: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")
-            }
-            Row {
-                spacing: 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                TextField {
-                    id: localField
-                    width: 340
-                    text: root.pendingLocalPath
-                    placeholderText: qsTr("Local folder, e.g. /home/you/Drive")
-                    onTextChanged: root.pendingLocalPath = text
-                }
-                Button {
-                    text: qsTr("Choose…")
-                    onClicked: localFolderDialog.open()
-                }
-            }
-            Row {
-                spacing: 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                TextField {
-                    id: remoteField
-                    width: 340
-                    text: root.pendingRemotePath
-                    placeholderText: qsTr("Remote folder, e.g. /my-files/Synced")
-                    onTextChanged: root.pendingRemotePath = text
-                }
-                Button {
-                    text: qsTr("Use whole My Files")
-                    onClicked: {
-                        root.pendingRemotePath = "/my-files"
-                        remoteField.text = "/my-files"
-                    }
-                }
-            }
-            Label {
-                visible: !!root.ui.error
-                text: root.ui.error || ""
-                color: "#b00020"
-                wrapMode: Text.WordWrap
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-            }
-            Button {
-                text: qsTr("Start syncing")
-                anchors.horizontalCenter: parent.horizontalCenter
-                enabled: root.pendingLocalPath.length > 0 && root.pendingRemotePath.length > 0
-                onClicked: root.appController.setPair(root.pendingLocalPath, root.pendingRemotePath)
+            heading: qsTr("Sync a folder with Rusty Drive")
+            headingPixelSize: 24
+            description: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")
+            localPath: root.pendingLocalPath
+            remotePath: root.pendingRemotePath
+            errorText: root.ui.error || ""
+            onLocalEdited: (value) => root.pendingLocalPath = value
+            onRemoteEdited: (value) => root.pendingRemotePath = value
+            onBrowseRequested: localFolderDialog.open()
+            onSubmitted: (local, remote) => {
+                root.appController.clearError()
+                root.appController.setPair(local, remote)
             }
         }
     }
@@ -129,6 +165,14 @@ Item {
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
                 color: root.isProblem ? "#b00020" : "#555"
+            }
+            Label {
+                visible: !!root.ui.error
+                text: root.ui.error || ""
+                color: "#b00020"
+                wrapMode: Text.WordWrap
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
             }
 
             // CLI freshness notice: the wrapper's tested CLI version is
@@ -184,6 +228,7 @@ Item {
                 Button {
                     text: qsTr("Change…")
                     onClicked: {
+                        root.appController.clearError()
                         root.pendingLocalPath = root.sync.local_root || ""
                         root.pendingRemotePath = root.sync.remote_root || "/my-files"
                         root.changePanelVisible = true
@@ -197,77 +242,28 @@ Item {
         }
     }
 
-    // ---- Re-picking the pair: setup fields over the status view ----
+    // ---- Re-picking the pair: setup form over the status view ----
     Rectangle {
         visible: root.changePanelVisible
         anchors.fill: parent
         color: "#eef4ee"
 
-        Column {
+        SyncPairForm {
             anchors.centerIn: parent
-            spacing: 16
-            width: 480
-
-            Text {
-                text: qsTr("Change sync folders")
-                font.pixelSize: 22
-                anchors.horizontalCenter: parent.horizontalCenter
+            heading: qsTr("Change sync folders")
+            showCancel: true
+            localPath: root.pendingLocalPath
+            remotePath: root.pendingRemotePath
+            errorText: root.ui.error || ""
+            onLocalEdited: (value) => root.pendingLocalPath = value
+            onRemoteEdited: (value) => root.pendingRemotePath = value
+            onBrowseRequested: localFolderDialog.open()
+            onSubmitted: (local, remote) => {
+                root.changePanelVisible = false
+                root.appController.clearError()
+                root.appController.setPair(local, remote)
             }
-            Row {
-                spacing: 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                TextField {
-                    id: changeLocalField
-                    width: 340
-                    text: root.pendingLocalPath
-                    onTextChanged: root.pendingLocalPath = text
-                }
-                Button {
-                    text: qsTr("Choose…")
-                    onClicked: localFolderDialog.open()
-                }
-            }
-            Row {
-                spacing: 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                TextField {
-                    id: changeRemoteField
-                    width: 340
-                    text: root.pendingRemotePath
-                    onTextChanged: root.pendingRemotePath = text
-                }
-                Button {
-                    text: qsTr("Use whole My Files")
-                    onClicked: {
-                        root.pendingRemotePath = "/my-files"
-                        changeRemoteField.text = "/my-files"
-                    }
-                }
-            }
-            Label {
-                visible: !!root.ui.error
-                text: root.ui.error || ""
-                color: "#b00020"
-                wrapMode: Text.WordWrap
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-            }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Start syncing")
-                    enabled: root.pendingLocalPath.length > 0 && root.pendingRemotePath.length > 0
-                    onClicked: {
-                        root.changePanelVisible = false
-                        root.appController.setPair(root.pendingLocalPath, root.pendingRemotePath)
-                    }
-                }
-                Button {
-                    text: qsTr("Cancel")
-                    onClicked: root.changePanelVisible = false
-                }
-            }
+            onCancelled: root.changePanelVisible = false
         }
     }
 
@@ -284,10 +280,6 @@ Item {
     FolderDialog {
         id: localFolderDialog
         title: qsTr("Choose the folder to sync")
-        onAccepted: {
-            root.pendingLocalPath = root.fromFileUrl(selectedFolder)
-            localField.text = root.pendingLocalPath
-            changeLocalField.text = root.pendingLocalPath
-        }
+        onAccepted: root.pendingLocalPath = root.fromFileUrl(selectedFolder)
     }
 }

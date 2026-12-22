@@ -1,14 +1,12 @@
 //! Dark color scheme detection without Qt: the freedesktop settings
 //! portal first, then a kdeglobals background luminance fallback. Only
-//! the `offline` and `paused` tray icons have dark variants.
-
-use std::path::PathBuf;
+//! the `offline` tray icon has a dark variant.
 
 /// True when the system prefers a dark appearance. The portal value
 /// tracks the live Plasma palette; the kdeglobals fallback covers
 /// sessions without the portal backend.
 pub fn read_dark() -> bool {
-    portal_dark().unwrap_or_else(|| kdeglobals_dark_in(&config_dir()))
+    portal_dark().unwrap_or_else(|| kdeglobals_dark_in(&crate::xdg::config_dir()))
 }
 
 /// The kdeglobals fallback with an explicit config directory (tests).
@@ -51,14 +49,6 @@ fn portal_dark() -> Option<bool> {
         inner.try_into().ok()
     })?;
     classify(u)
-}
-
-fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        })
 }
 
 /// Parse a kdeglobals INI text: the `[Colors:Window]` section's

@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 
+use rusty_drive::uistate::TrayStatus;
+
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -57,9 +59,9 @@ fn tray_service_spawns_and_accepts_updates() {
     let handle = rusty_drive::tray::spawn();
     // Updates are no-ops whether or not the service came up; they must
     // never panic, with and without a status change.
-    handle.update(Some("active"), "Rusty Drive".into(), false);
+    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false);
     handle.update(None, "Proton Drive\ntest".into(), true);
-    handle.update(Some("offline"), "Rusty Drive".into(), true);
+    handle.update(Some(TrayStatus::Offline), "Rusty Drive".into(), true);
     handle.notify_error("boom");
     // read_dark must return promptly either way.
     let _ = rusty_drive::tray::portal::read_dark();
@@ -93,7 +95,7 @@ fn tray_spawn_without_bus_yields_noop_handle() {
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
     let handle = rusty_drive::tray::spawn();
     // The service failed to start: updates must be silent no-ops.
-    handle.update(Some("active"), "Rusty Drive".into(), false);
+    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false);
     handle.notify_error("detail");
     match old {
         Some(v) => unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", v) },

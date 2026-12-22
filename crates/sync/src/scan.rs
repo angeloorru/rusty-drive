@@ -112,9 +112,7 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                     for attempt in 0..4u64 {
                         match cli.list(&dir).await {
                             Ok(children) => return (dir, rel, Ok(children)),
-                            Err(e)
-                                if e.kind() == Some(CliErrorKind::Throttled) && attempt < 3 =>
-                            {
+                            Err(e) if e.kind() == Some(CliErrorKind::Throttled) && attempt < 3 => {
                                 warn!(
                                     error = %e,
                                     dir = %dir,

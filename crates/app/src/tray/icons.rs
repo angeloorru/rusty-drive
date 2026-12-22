@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::uistate::TrayStatus;
+
 /// One decoded icon frame: ARGB32, straight alpha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
@@ -209,32 +211,22 @@ impl IconSet {
     }
 
     /// SNI pixmaps for one tray status. Status names mirror the upstream
-    /// Windows app (lowercase AppIconStatus names); only `paused` and
-    /// `offline` have dark variants, everything unknown falls back to
-    /// Inactive.
-    pub fn for_status(&self, status: &str, dark: bool) -> Vec<ksni::Icon> {
+    /// Windows app's AppIconStatus enum; only `offline` has a dark variant.
+    pub fn for_status(&self, status: TrayStatus, dark: bool) -> Vec<ksni::Icon> {
         let name = match status {
-            "active" => "Active",
-            "inactive" => "Inactive",
-            "paused" => {
-                if dark {
-                    "Paused.Dark"
-                } else {
-                    "Paused"
-                }
-            }
-            "synchronized" => "Synchronized",
-            "synchronizing" => "Synchronizing",
-            "warning" => "Warning",
-            "error" => "Error",
-            "offline" => {
+            TrayStatus::Active => "Active",
+            TrayStatus::Inactive => "Inactive",
+            TrayStatus::Synchronized => "Synchronized",
+            TrayStatus::Synchronizing => "Synchronizing",
+            TrayStatus::Warning => "Warning",
+            TrayStatus::Error => "Error",
+            TrayStatus::Offline => {
                 if dark {
                     "Offline.Dark"
                 } else {
                     "Offline"
                 }
             }
-            _ => "Inactive",
         };
         match self.by_name.get(name) {
             Some(frames) => frames
@@ -374,26 +366,32 @@ mod tests {
     #[test]
     fn icon_set_maps_statuses_and_dark_variants() {
         let set = IconSet::load_embedded();
-        assert!(!set.for_status("synchronized", false).is_empty());
-        assert!(!set.for_status("offline", false).is_empty());
-        assert!(!set.for_status("offline", true).is_empty());
+        assert!(!set.for_status(TrayStatus::Synchronized, false).is_empty());
+        assert!(!set.for_status(TrayStatus::Offline, false).is_empty());
+        assert!(!set.for_status(TrayStatus::Offline, true).is_empty());
         assert_eq!(
-            set.for_status("offline", false)[0].data,
+            set.for_status(TrayStatus::Offline, false)[0].data,
             set.get("Offline").unwrap()[0].data
         );
         assert_eq!(
-            set.for_status("offline", true)[0].data,
+            set.for_status(TrayStatus::Offline, true)[0].data,
             set.get("Offline.Dark").unwrap()[0].data
         );
-        // Dark variants only for paused/offline.
+        // Dark variants only for offline.
         assert_eq!(
-            set.for_status("synchronized", true)[0].data,
+            set.for_status(TrayStatus::Synchronized, true)[0].data,
             set.get("Synchronized").unwrap()[0].data
         );
-        // Unknown status falls back to Inactive.
-        assert_eq!(
-            set.for_status("bogus", false)[0].data,
-            set.get("Inactive").unwrap()[0].data
-        );
+        // Every status maps to a bundled icon.
+        for status in [
+            TrayStatus::Active,
+            TrayStatus::Inactive,
+            TrayStatus::Synchronized,
+            TrayStatus::Synchronizing,
+            TrayStatus::Warning,
+            TrayStatus::Error,
+        ] {
+            assert!(!set.for_status(status, false).is_empty(), "{status:?}");
+        }
     }
 }

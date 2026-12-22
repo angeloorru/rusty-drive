@@ -18,20 +18,45 @@ pub struct Settings {
 }
 
 fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        });
-    base.join("rusty-drive").join("config.json")
+    crate::xdg::config_dir()
+        .join("rusty-drive")
+        .join("config.json")
 }
 
 pub fn load() -> Settings {
     let path = config_path();
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(settings) => settings,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    path = %path.display(),
+                    "cannot parse settings; using defaults"
+                );
+                // Preserve the unreadable file for inspection instead of
+                // overwriting it on the next save.
+                let backup = path.with_extension("json.bak");
+                if let Err(e) = std::fs::rename(&path, &backup) {
+                    tracing::warn!(
+                        error = %e,
+                        path = %backup.display(),
+                        "cannot back up unreadable settings"
+                    );
+                }
+                Settings::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                path = %path.display(),
+                "cannot read settings; using defaults"
+            );
+            Settings::default()
+        }
+    }
 }
 
 pub fn save(settings: &Settings) -> std::io::Result<()> {

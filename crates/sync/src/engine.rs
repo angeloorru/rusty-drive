@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use rusty_drive_core::{DriveCli, RemotePath};
 use tracing::{debug, warn};
 
-use crate::execute::{ensure_remote_dir, Executor};
+use crate::execute::{Executor, ensure_remote_dir};
 use crate::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
 use crate::plan::{PlanInput, plan};
 use crate::scan::{scan_local, scan_remote};
@@ -128,8 +128,7 @@ impl<C: DriveCli + Clone> Engine<C> {
         if ops.is_empty() {
             let mut confirm_soon = false;
             if remote.complete {
-                confirm_soon =
-                    self.update_missing_counters(&baseline, &local, &remote.tree)? > 0;
+                confirm_soon = self.update_missing_counters(&baseline, &local, &remote.tree)? > 0;
             }
             return Ok(Outcome::Idle {
                 confirm_soon,

@@ -13,12 +13,16 @@ ApplicationWindow {
         id: controller
     }
 
-    Component.onCompleted: controller.initialize()
+    Component.onCompleted: {
+        controller.initialize()
+        updateState()
+    }
 
     Timer {
-        // Tray/status updates are pushed instantly by the service; this
-        // timer is only the Qt-side drain, so it can be short.
-        interval: 50
+        // State updates wake the controller through a queued invocation;
+        // this slower safety net also drains tray events and recovers any
+        // missed wake-up.
+        interval: 250
         running: true
         repeat: true
         onTriggered: controller.pollEvents()
@@ -30,6 +34,8 @@ ApplicationWindow {
     // Close-to-tray: closing hides; only an explicit quit really quits.
     property bool quitFlag: false
     property bool syncHideDone: false
+    // Parsed state shared with the child views, parsed once per update.
+    property var appState: ({})
 
     onCurrentScreenChanged: setSourceByScreen()
 
@@ -40,20 +46,25 @@ ApplicationWindow {
         }
     }
 
+    function updateState() {
+        var s = JSON.parse(controller.stateJson || '{}')
+        window.appState = s
+        if (s.screen && s.screen !== window.currentScreen)
+            window.currentScreen = s.screen
+        // Once the sync pair is running, the app lives in the tray:
+        // hide the window (MEGA-style, no panel needed). A CLI
+        // freshness notice keeps it visible once so the user sees it.
+        if (s.sync && s.sync.status === 'running' && !window.syncHideDone
+                && s.cli_freshness !== 'outdated' && s.cli_freshness !== 'newer') {
+            window.syncHideDone = true
+            window.hide()
+        }
+    }
+
     Connections {
         target: controller
         function onStateJsonChanged() {
-            var s = JSON.parse(controller.stateJson || '{}')
-            if (s.screen && s.screen !== window.currentScreen)
-                window.currentScreen = s.screen
-            // Once the sync pair is running, the app lives in the tray:
-            // hide the window (MEGA-style, no panel needed). A CLI
-            // freshness notice keeps it visible once so the user sees it.
-            if (s.sync && s.sync.status === 'running' && !window.syncHideDone
-                    && s.cli_freshness !== 'outdated' && s.cli_freshness !== 'newer') {
-                window.syncHideDone = true
-                window.hide()
-            }
+            window.updateState()
         }
         function onShowWindowRequested() {
             window.show()
@@ -104,7 +115,7 @@ ApplicationWindow {
         id: cliMissingComp
         CliMissingView {
             appController: controller
-            stateJson: controller.stateJson
+            appState: window.appState
         }
     }
 
@@ -112,7 +123,7 @@ ApplicationWindow {
         id: keyringHelpComp
         KeyringHelpView {
             appController: controller
-            stateJson: controller.stateJson
+            appState: window.appState
         }
     }
 
@@ -120,7 +131,7 @@ ApplicationWindow {
         id: loginComp
         LoginView {
             appController: controller
-            stateJson: controller.stateJson
+            appState: window.appState
         }
     }
 
@@ -128,7 +139,7 @@ ApplicationWindow {
         id: driveComp
         DriveView {
             appController: controller
-            stateJson: controller.stateJson
+            appState: window.appState
         }
     }
 }

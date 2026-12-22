@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusty_drive_core::{
-    CliErrorKind, DownloadFileStrategy, DownloadFolderStrategy, DownloadOpts, DriveCli,
-    RemotePath, TransferSummary, UploadFileStrategy, UploadFolderStrategy, UploadOpts,
+    CliErrorKind, DownloadFileStrategy, DownloadFolderStrategy, DownloadOpts, DriveCli, RemotePath,
+    TransferSummary, UploadFileStrategy, UploadFolderStrategy, UploadOpts,
 };
 use tracing::{debug, warn};
 
@@ -154,10 +154,7 @@ fn transfer_failure_message(action: &str, summary: &TransferSummary) -> crate::E
 }
 
 fn conflict_error(path: &Path) -> crate::Error {
-    crate::Error::Conflict(format!(
-        "local path changed since scan: {}",
-        path.display()
-    ))
+    crate::Error::Conflict(format!("local path changed since scan: {}", path.display()))
 }
 
 fn meta_matches(meta: &std::fs::Metadata, want: &LocalStat) -> bool {
@@ -324,8 +321,7 @@ impl<C: DriveCli> Executor<'_, C> {
                     // batching contiguous trash ops preserves that order
                     // while collapsing a whole folder deletion into one CLI
                     // call (probed: multi-path `filesystem trash` works).
-                    let mut batch: Vec<(RelPath, String)> =
-                        vec![(rel.clone(), expect_uid.clone())];
+                    let mut batch: Vec<(RelPath, String)> = vec![(rel.clone(), expect_uid.clone())];
                     idx += 1;
                     while idx < ops.len() {
                         if let Op::TrashRemote { rel, expect_uid } = &ops[idx] {

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use rusty_drive::tray::icons::{IconSet, decode_ico};
+use rusty_drive::uistate::TrayStatus;
 
 const NAMES: [&str; 10] = [
     "Active",
@@ -83,18 +84,16 @@ fn load_embedded_matches_files_on_disk() {
         let embedded = set.get(name).expect("embedded set has the icon");
         assert_eq!(embedded, &from_disk, "{name}: embedded matches disk");
     }
-    // Selection logic: dark variants only for paused/offline, unknown
-    // statuses fall back to Inactive.
+    // Selection logic: dark variants only for offline.
     for (status, dark, expected) in [
-        ("offline", false, "Offline"),
-        ("offline", true, "Offline.Dark"),
-        ("paused", false, "Paused"),
-        ("paused", true, "Paused.Dark"),
-        ("synchronized", true, "Synchronized"),
-        ("bogus", false, "Inactive"),
+        (TrayStatus::Offline, false, "Offline"),
+        (TrayStatus::Offline, true, "Offline.Dark"),
+        (TrayStatus::Synchronized, true, "Synchronized"),
+        (TrayStatus::Error, false, "Error"),
+        (TrayStatus::Inactive, false, "Inactive"),
     ] {
         let pix = set.for_status(status, dark);
         let reference = &set.get(expected).unwrap()[0];
-        assert_eq!(pix[0].data, reference.data, "{status} dark={dark}");
+        assert_eq!(pix[0].data, reference.data, "{status:?} dark={dark}");
     }
 }

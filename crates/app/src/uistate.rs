@@ -27,11 +27,53 @@ pub enum Screen {
 }
 
 /// Status of the two-way sync engine (the OS-folder integration).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    #[default]
+    Unconfigured,
+    Running,
+    /// A pass is in flight (see [`SyncPhase`]).
+    Syncing,
+    Offline,
+    /// The last remote scan was incomplete.
+    Warning,
+    Error,
+}
+
+/// Phase of the pass currently in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPhase {
+    /// Timer-driven poll scan: invisible in the tray until it applies work.
+    Scan,
+    /// Local-change sync or applying operations.
+    Apply,
+    /// Waiting for a confirm pass to verify the applied batch.
+    Settle,
+}
+
+/// Typed tray status; `crate::tray::icons` maps it to the embedded tray
+/// icon. `None` from [`tray_status`] means "leave the tray as it is" (a
+/// pure scan pass that has not changed anything yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayStatus {
+    Inactive,
+    Active,
+    Synchronized,
+    Synchronizing,
+    Warning,
+    Offline,
+    Error,
+}
+
+/// Status of the two-way sync engine (the OS-folder integration).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
-    /// "unconfigured" | "running" | "syncing" (mid-pass) | "offline" |
-    /// "warning" (incomplete scan) | "error"
-    pub status: String,
+    pub status: SyncStatus,
+    /// Current pass phase, when a pass is in flight.
+    #[serde(default)]
+    pub phase: Option<SyncPhase>,
     pub local_root: Option<String>,
     pub remote_root: Option<String>,
     /// Human summary of the last pass (ops applied, or the error).
@@ -44,37 +86,37 @@ pub struct SyncState {
     pub autostart: bool,
 }
 
-/// Tray status name; `crate::tray::icons` maps it to the embedded tray
-/// icon: "inactive" | "active" | "synchronized" | "synchronizing" |
-/// "warning" | "offline" | "error". `None` means "leave the tray as it
-/// is" (a pure scan pass that has not changed anything yet).
-pub fn tray_status(state: &UiState) -> Option<&'static str> {
+/// Tray status for the current UI state. `None` means "leave the tray as
+/// it is" (a pure scan pass that has not changed anything yet).
+pub fn tray_status(state: &UiState) -> Option<TrayStatus> {
     let Some(s) = state.sync.as_ref() else {
         // No sync state: active while sign-in is in progress, inactive
         // otherwise (signed out or nothing configured).
-        return if state.busy {
-            Some("active")
+        return Some(if state.busy {
+            TrayStatus::Active
         } else {
-            Some("inactive")
-        };
+            TrayStatus::Inactive
+        });
     };
-    match s.status.as_str() {
-        "syncing" if s.last_result.as_deref() == Some(SCANNING_DETAIL) => None,
-        "offline" => Some("offline"),
-        "warning" => Some("warning"),
-        "error" => Some("error"),
-        "running" | "syncing" => {
-            if s.last_result.as_deref() == Some(UP_TO_DATE_DETAIL) || s.settled {
-                Some("synchronized")
+    match s.status {
+        // A pure poll scan has not changed anything yet: leave the tray
+        // untouched instead of flashing "synchronizing".
+        SyncStatus::Syncing if s.phase == Some(SyncPhase::Scan) => None,
+        SyncStatus::Offline => Some(TrayStatus::Offline),
+        SyncStatus::Warning => Some(TrayStatus::Warning),
+        SyncStatus::Error => Some(TrayStatus::Error),
+        SyncStatus::Running | SyncStatus::Syncing => {
+            if s.settled {
+                Some(TrayStatus::Synchronized)
             } else {
-                Some("synchronizing")
+                Some(TrayStatus::Synchronizing)
             }
         }
-        _ => Some("inactive"),
+        SyncStatus::Unconfigured => Some(TrayStatus::Inactive),
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub screen: Screen,
     pub busy: bool,

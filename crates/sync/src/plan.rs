@@ -443,7 +443,7 @@ fn detect_remote_moves(
                 for child in input.baseline.keys().filter(|r| rel_under(r, &row.rel)) {
                     resolved.insert(
                         child.clone(),
-                        join_rel(*new_rel, &rel_suffix(child, &row.rel)),
+                        join_rel(new_rel, &rel_suffix(child, &row.rel)),
                     );
                 }
             }

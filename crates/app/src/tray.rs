@@ -19,7 +19,7 @@ use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem, ToolTip};
 use tracing::warn;
 
-use crate::uistate::UiState;
+use crate::uistate::{TrayStatus, UiState};
 
 /// Tray events from menu clicks and activation, drained on the Qt main
 /// thread by `poll_events` (same plumbing as the old C++ callbacks).
@@ -53,7 +53,7 @@ pub(crate) fn drain_events() -> Vec<TrayEvent> {
 #[derive(Debug)]
 struct TrayState {
     icons: icons::IconSet,
-    status: String,
+    status: TrayStatus,
     tooltip: String,
     dark: bool,
 }
@@ -63,7 +63,7 @@ impl Default for TrayState {
         Self {
             icons: icons::IconSet::load_embedded(),
             // Same initial state as the old C++ TrayIcon constructor.
-            status: "inactive".into(),
+            status: TrayStatus::Inactive,
             tooltip: "Rusty Drive".into(),
             dark: false,
         }
@@ -80,7 +80,7 @@ impl ksni::Tray for TrayState {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.icons.for_status(&self.status, self.dark)
+        self.icons.for_status(self.status, self.dark)
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -134,11 +134,11 @@ impl TrayHandle {
     /// Apply a status change (None = status unchanged) and tooltip, plus
     /// the dark flag for the dark icon variants. No-op when the DBus
     /// service could not start.
-    pub fn update(&self, status: Option<&str>, tooltip: String, dark: bool) {
+    pub fn update(&self, status: Option<TrayStatus>, tooltip: String, dark: bool) {
         if let Some(handle) = &self.inner {
             handle.update(|t| {
                 if let Some(s) = status {
-                    t.status = s.to_owned();
+                    t.status = s;
                 }
                 t.tooltip = tooltip;
                 t.dark = dark;
@@ -243,9 +243,9 @@ mod tests {
         assert_eq!(tail, expected);
     }
 
-    fn sync_state(status: &str, detail: Option<&str>) -> SyncState {
+    fn sync_state(status: crate::uistate::SyncStatus, detail: Option<&str>) -> SyncState {
         SyncState {
-            status: status.into(),
+            status,
             last_result: detail.map(|d| d.into()),
             local_root: Some("/home/test/Drive".into()),
             remote_root: Some("/my-files".into()),
@@ -262,7 +262,10 @@ mod tests {
 
     #[test]
     fn tooltip_includes_pair_and_last_result() {
-        let state = ui(Some(sync_state("running", Some("Applied 2 operations"))));
+        let state = ui(Some(sync_state(
+            crate::uistate::SyncStatus::Running,
+            Some("Applied 2 operations"),
+        )));
         assert_eq!(
             tooltip(&state),
             "Rusty Drive\n/home/test/Drive ⇄ /my-files\nApplied 2 operations"
@@ -271,7 +274,7 @@ mod tests {
 
     #[test]
     fn tooltip_without_detail_keeps_pair_only() {
-        let state = ui(Some(sync_state("running", None)));
+        let state = ui(Some(sync_state(crate::uistate::SyncStatus::Running, None)));
         assert_eq!(tooltip(&state), "Rusty Drive\n/home/test/Drive ⇄ /my-files");
     }
 
@@ -283,7 +286,10 @@ mod tests {
     #[test]
     fn tooltip_splits_into_title_and_description() {
         let mut tray = state();
-        tray.tooltip = tooltip(&ui(Some(sync_state("running", Some("Up to date")))));
+        tray.tooltip = tooltip(&ui(Some(sync_state(
+            crate::uistate::SyncStatus::Running,
+            Some("Up to date"),
+        ))));
         let tip = tray.tool_tip();
         assert_eq!(tip.title, "Rusty Drive");
         assert!(tip.description.starts_with("/home/test/Drive ⇄ /my-files"));

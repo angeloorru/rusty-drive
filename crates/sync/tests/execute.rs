@@ -2,7 +2,9 @@
 //! and fallback branches that the engine tests do not reach.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::OnceLock;
+
+use tokio::sync::{Mutex, MutexGuard};
 
 use rusty_drive_core::mock::InMemoryCli;
 use rusty_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
@@ -11,11 +13,9 @@ use rusty_drive_sync::model::{Op, RelPath};
 use rusty_drive_sync::scan::scan_local;
 
 /// Serializes tests that mutate the process-wide XDG_DATA_HOME variable.
-fn xdg_lock() -> MutexGuard<'static, ()> {
+async fn xdg_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.get_or_init(|| Mutex::new(())).lock().await
 }
 
 fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
@@ -209,7 +209,7 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
     // this binary touches that variable).
     let local = scan_local(&root).unwrap();
     let a: RelPath = vec!["a.txt".into()];
-    let _guard = xdg_lock();
+    let _guard = xdg_lock().await;
     let old = std::env::var_os("XDG_DATA_HOME");
     // SAFETY: serialized by xdg_lock in this test binary.
     unsafe { std::env::set_var("XDG_DATA_HOME", temp.path()) };
@@ -325,7 +325,7 @@ async fn trash_local_falls_back_to_quarantine() {
     // directory tree, so the executor quarantines instead.
     let blocker = temp.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
-    let _guard = xdg_lock();
+    let _guard = xdg_lock().await;
     let old = std::env::var_os("XDG_DATA_HOME");
     // SAFETY: serialized by xdg_lock in this test binary.
     unsafe { std::env::set_var("XDG_DATA_HOME", &blocker) };
@@ -415,11 +415,12 @@ async fn trash_remote_verifies_expected_uid() {
         matches!(err, rusty_drive_sync::Error::Conflict(_)),
         "{err:?}"
     );
-    assert!(cli
-        .snapshot()
-        .await
-        .iter()
-        .any(|n| n.uid == "u1" && n.trash_time.is_none()));
+    assert!(
+        cli.snapshot()
+            .await
+            .iter()
+            .any(|n| n.uid == "u1" && n.trash_time.is_none())
+    );
 
     ex.apply(&[Op::TrashRemote {
         rel: vec!["a.txt".into()],
@@ -427,11 +428,12 @@ async fn trash_remote_verifies_expected_uid() {
     }])
     .await
     .unwrap();
-    assert!(cli
-        .snapshot()
-        .await
-        .iter()
-        .any(|n| n.uid == "u1" && n.trash_time.is_some()));
+    assert!(
+        cli.snapshot()
+            .await
+            .iter()
+            .any(|n| n.uid == "u1" && n.trash_time.is_some())
+    );
 }
 
 #[tokio::test]
@@ -542,7 +544,7 @@ async fn quarantine_does_not_overwrite_same_basename() {
 
     let blocker = temp.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
-    let _guard = xdg_lock();
+    let _guard = xdg_lock().await;
     let old = std::env::var_os("XDG_DATA_HOME");
     // SAFETY: serialized by xdg_lock in this test binary.
     unsafe { std::env::set_var("XDG_DATA_HOME", &blocker) };
