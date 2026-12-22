@@ -6,7 +6,9 @@
 //!   from partial data; remote deletions additionally require the
 //!   baseline's expected UID.
 //! - Local deletions are gated on two consecutive complete scans seeing
-//!   the remote side gone (`remote_missing >= 2`).
+//!   the remote side gone: a complete idle scan bumps `remote_missing`
+//!   after planning, so `remote_missing >= 1` at plan time means one prior
+//!   complete scan already saw the remote side gone.
 //! - Initial sync (empty baseline) never plans deletions.
 //! - Moves/renames are detected first so they never degrade into
 //!   delete+re-upload pairs; both the source and the target path are
@@ -21,13 +23,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
 
-pub struct PlanInput {
+pub struct PlanInput<'a> {
     /// Baseline rows keyed by rel path.
-    pub baseline: HashMap<RelPath, BaselineRow>,
+    pub baseline: &'a HashMap<RelPath, BaselineRow>,
     /// Complete local scan (rel path -> stat).
-    pub local: HashMap<RelPath, LocalStat>,
+    pub local: &'a HashMap<RelPath, LocalStat>,
     /// Complete remote scan (rel path -> stat).
-    pub remote: HashMap<RelPath, RemoteStat>,
+    pub remote: &'a HashMap<RelPath, RemoteStat>,
     /// True when the remote scan that produced `remote` was complete.
     /// Incomplete scans never produce deletes or moves.
     pub complete_scan: bool,
@@ -184,31 +186,30 @@ fn conflict_name(name: &str, taken: &HashSet<String>) -> RelPath {
     }
 }
 
-/// All rel paths involved, parent-first (creates/transfers) or
-/// children-first (deletions); directories sort before files at equal
-/// depth.
-fn ordered_paths(
-    baseline: &HashMap<RelPath, BaselineRow>,
-    local: &HashMap<RelPath, LocalStat>,
-    remote: &HashMap<RelPath, RemoteStat>,
-    reversed: bool,
-) -> Vec<RelPath> {
-    let mut set: BTreeSet<RelPath> = BTreeSet::new();
-    set.extend(baseline.keys().cloned());
-    set.extend(local.keys().cloned());
-    set.extend(remote.keys().cloned());
-    let mut paths: Vec<RelPath> = set.into_iter().collect();
-    paths.sort_by_key(|p| {
-        let is_dir = local
+/// All rel paths involved, parent-first; directories sort before files at
+/// equal depth.
+fn ordered_paths<'a>(
+    baseline: &'a HashMap<RelPath, BaselineRow>,
+    local: &'a HashMap<RelPath, LocalStat>,
+    remote: &'a HashMap<RelPath, RemoteStat>,
+) -> Vec<&'a RelPath> {
+    let mut set: BTreeSet<&RelPath> = BTreeSet::new();
+    set.extend(baseline.keys());
+    set.extend(local.keys());
+    set.extend(remote.keys());
+    let mut paths: Vec<&RelPath> = set.into_iter().collect();
+    let is_dir = |p: &RelPath| {
+        local
             .get(p)
             .map(|l| l.is_dir)
             .or_else(|| remote.get(p).map(|r| r.is_dir))
-            .unwrap_or(false);
-        (p.len(), !is_dir, p.clone())
+            .unwrap_or(false)
+    };
+    paths.sort_by(|a, b| {
+        (a.len(), !is_dir(a))
+            .cmp(&(b.len(), !is_dir(b)))
+            .then_with(|| a.cmp(b))
     });
-    if reversed {
-        paths.reverse();
-    }
     paths
 }
 
@@ -227,45 +228,58 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
     }
 
     // Paths that are move targets must not be re-planned as new files.
-    let moved_targets: HashSet<RelPath> = resolved.values().cloned().collect();
+    let moved_targets: HashSet<&RelPath> = resolved.values().collect();
     let consumed = |rel: &RelPath| resolved.contains_key(rel) || moved_targets.contains(rel);
 
+    // Parent-first order of all involved paths; phase C walks it reversed
+    // for children-first deletions.
+    let order = ordered_paths(input.baseline, input.local, input.remote);
+
+    // Names already taken anywhere in the tree, used to pick conflict copy
+    // names without rescanning both sides once per conflict.
+    let taken: HashSet<String> = input
+        .local
+        .keys()
+        .chain(input.remote.keys())
+        .map(|p| p.last().cloned().unwrap_or_default())
+        .collect();
+
     // Phase A: creates and transfers.
-    for rel in ordered_paths(&input.baseline, &input.local, &input.remote, false) {
-        if consumed(&rel) {
+    for &rel in &order {
+        if consumed(rel) {
             continue;
         }
         match classify(
-            input.baseline.get(&rel),
-            input.local.get(&rel),
-            input.remote.get(&rel),
+            input.baseline.get(rel),
+            input.local.get(rel),
+            input.remote.get(rel),
         ) {
             Case::Same | Case::BothDeleted => {}
             Case::LocalNew => {
-                if input.local[&rel].is_dir {
-                    ops.push(Op::CreateRemoteDir { rel });
+                if input.local[rel].is_dir {
+                    ops.push(Op::CreateRemoteDir { rel: rel.clone() });
                 } else {
-                    ops.push(Op::UploadFile { rel });
+                    ops.push(Op::UploadFile { rel: rel.clone() });
                 }
             }
             Case::RemoteNew => {
-                if input.remote[&rel].is_dir {
-                    ops.push(Op::CreateLocalDir { rel });
+                if input.remote[rel].is_dir {
+                    ops.push(Op::CreateLocalDir { rel: rel.clone() });
                 } else {
-                    ops.push(Op::DownloadFile { rel });
+                    ops.push(Op::DownloadFile {
+                        rel: rel.clone(),
+                        expected_local: input.local.get(rel).cloned(),
+                    });
                 }
             }
-            Case::LocalChanged => ops.push(Op::UploadFile { rel }),
-            Case::RemoteChanged => ops.push(Op::DownloadFile { rel }),
+            Case::LocalChanged => ops.push(Op::UploadFile { rel: rel.clone() }),
+            Case::RemoteChanged => ops.push(Op::DownloadFile {
+                rel: rel.clone(),
+                expected_local: input.local.get(rel).cloned(),
+            }),
             Case::TypeChanged | Case::BothChanged => match input.policy {
                 ConflictPolicy::KeepBoth => {
                     let name = rel.last().cloned().unwrap_or_else(|| "item".into());
-                    let taken: HashSet<String> = input
-                        .local
-                        .keys()
-                        .chain(input.remote.keys())
-                        .map(|p| p.last().cloned().unwrap_or_default())
-                        .collect();
                     let copy = conflict_name(&name, &taken);
                     // Preserve the remote version locally FIRST (it would
                     // otherwise be overwritten by the next upload)...
@@ -274,24 +288,28 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
                     ops.push(Op::DownloadAs {
                         from: rel.clone(),
                         to: copy_path.clone(),
+                        expected_local: input.local.get(&copy_path).cloned(),
                     });
                     // ...then the local version wins its original name on
                     // the remote side...
-                    ops.push(Op::UploadFile { rel });
+                    ops.push(Op::UploadFile { rel: rel.clone() });
                     // ...and the preserved copy is uploaded back so both
                     // sides hold both versions under plain, matching paths
                     // (this keeps the baseline model free of cross-path
                     // rows).
                     ops.push(Op::UploadFile { rel: copy_path });
                 }
-                ConflictPolicy::LocalWins => ops.push(Op::UploadFile { rel }),
-                ConflictPolicy::RemoteWins => ops.push(Op::DownloadFile { rel }),
+                ConflictPolicy::LocalWins => ops.push(Op::UploadFile { rel: rel.clone() }),
+                ConflictPolicy::RemoteWins => ops.push(Op::DownloadFile {
+                    rel: rel.clone(),
+                    expected_local: input.local.get(rel).cloned(),
+                }),
             },
             // Remote gone, local edited: keep local (upload) unless the
             // policy says the remote wins.
             Case::RemoteDeletedLocalChanged => {
                 if input.policy != ConflictPolicy::RemoteWins {
-                    ops.push(Op::UploadFile { rel });
+                    ops.push(Op::UploadFile { rel: rel.clone() });
                 }
             }
             // Local gone, remote edited: resolves in phase C.
@@ -307,29 +325,40 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
     // Phase C: deletions and deletion-conflicts, children first. Gated on
     // a complete scan and a non-empty baseline.
     if input.complete_scan && !input.baseline.is_empty() {
-        for rel in ordered_paths(&input.baseline, &input.local, &input.remote, true) {
-            if consumed(&rel) {
+        let baseline_order: Vec<&RelPath> = order
+            .iter()
+            .copied()
+            .filter(|rel| input.baseline.contains_key(*rel))
+            .collect();
+        for &rel in baseline_order.iter().rev() {
+            if consumed(rel) {
                 continue;
             }
-            let Some(row) = input.baseline.get(&rel) else {
-                continue;
-            };
-            match (input.local.get(&rel), input.remote.get(&rel)) {
+            let row = &input.baseline[rel];
+            match (input.local.get(rel), input.remote.get(rel)) {
                 // Local present, remote gone.
                 (Some(l), None) => {
                     let local_changed = !same_local(l, &row.local);
                     let policy_trash = input.policy == ConflictPolicy::RemoteWins && local_changed;
-                    // One complete scan confirms a remote-originated
+                    // A complete scan confirms a remote-originated
                     // deletion: Proton trash is the recovery copy, so the
                     // unmodified local copy is removed outright instead of
                     // duplicating it in the OS trash. Locally modified
                     // files keep the OS trash path (those changes exist
-                    // nowhere else).
+                    // nowhere else). `remote_missing` is bumped after
+                    // planning, so `>= 1` means one prior complete scan
+                    // already saw the remote side gone.
                     let counter_delete = !local_changed && row.remote_missing >= 1;
                     if policy_trash {
-                        ops.push(Op::TrashLocal { rel });
+                        ops.push(Op::TrashLocal {
+                            rel: rel.clone(),
+                            expected_local: Some(l.clone()),
+                        });
                     } else if counter_delete {
-                        ops.push(Op::DeleteLocal { rel });
+                        ops.push(Op::DeleteLocal {
+                            rel: rel.clone(),
+                            expected_local: Some(l.clone()),
+                        });
                     }
                 }
                 // Local gone, remote present.
@@ -337,16 +366,19 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
                     if same_remote(r, &row.remote) {
                         ops.push(Op::TrashRemote {
                             expect_uid: row.remote.uid.clone(),
-                            rel,
+                            rel: rel.clone(),
                         });
                     } else {
                         match input.policy {
                             ConflictPolicy::LocalWins => ops.push(Op::TrashRemote {
                                 expect_uid: row.remote.uid.clone(),
-                                rel,
+                                rel: rel.clone(),
                             }),
                             ConflictPolicy::KeepBoth | ConflictPolicy::RemoteWins => {
-                                ops.push(Op::DownloadFile { rel });
+                                ops.push(Op::DownloadFile {
+                                    rel: rel.clone(),
+                                    expected_local: None,
+                                });
                             }
                         }
                     }
@@ -376,10 +408,10 @@ fn detect_remote_moves(
         .map(|(rel, r)| (r.uid.as_str(), rel))
         .collect();
     let mut rows: Vec<&BaselineRow> = input.baseline.values().collect();
-    rows.sort_by_key(|r| (r.rel.len(), r.rel.clone()));
+    rows.sort_by(|a, b| (a.rel.len(), &a.rel).cmp(&(b.rel.len(), &b.rel)));
 
     for row in rows {
-        if resolved.contains_key(&row.rel) {
+        if resolved.contains_key(&row.rel) || has_resolved_ancestor(&row.rel, resolved) {
             continue;
         }
         let Some(new_rel) = uid_to_rel.get(row.remote.uid.as_str()) else {
@@ -401,8 +433,20 @@ fn detect_remote_moves(
             moves.push(Op::MoveLocal {
                 from: row.rel.clone(),
                 to: (*new_rel).clone(),
+                expected_local: input.local.get(&row.rel).cloned(),
             });
             resolved.insert(row.rel.clone(), (*new_rel).clone());
+            if row.remote.is_dir {
+                // The directory move carries the whole subtree: consume
+                // every baseline row under it so children are not planned
+                // as separate moves.
+                for child in input.baseline.keys().filter(|r| rel_under(r, &row.rel)) {
+                    resolved.insert(
+                        child.clone(),
+                        join_rel(*new_rel, &rel_suffix(child, &row.rel)),
+                    );
+                }
+            }
         }
     }
 }
@@ -416,12 +460,17 @@ fn detect_local_moves(
     moves: &mut Vec<Op>,
     resolved: &mut HashMap<RelPath, RelPath>,
 ) {
+    // Local paths already claimed as move targets cannot be claimed again.
+    let claimed: HashSet<&RelPath> = resolved.values().collect();
     let mut candidates: HashMap<(u64, i64), Vec<&RelPath>> = HashMap::new();
-    for (rel, l) in &input.local {
+    for (rel, l) in input.local {
         if l.is_dir {
             continue;
         }
         if input.baseline.contains_key(rel) || input.remote.contains_key(rel) {
+            continue;
+        }
+        if claimed.contains(rel) {
             continue;
         }
         candidates
@@ -431,10 +480,10 @@ fn detect_local_moves(
     }
 
     let mut rows: Vec<&BaselineRow> = input.baseline.values().collect();
-    rows.sort_by_key(|r| (r.rel.len(), r.rel.clone()));
+    rows.sort_by(|a, b| (a.rel.len(), &a.rel).cmp(&(b.rel.len(), &b.rel)));
 
     for row in rows {
-        if resolved.contains_key(&row.rel) {
+        if resolved.contains_key(&row.rel) || has_resolved_ancestor(&row.rel, resolved) {
             continue;
         }
         if row.local.is_dir {
@@ -457,7 +506,11 @@ fn detect_local_moves(
         if matches.len() != 1 {
             continue; // ambiguous: fall back to safe delete+re-upload
         }
-        let to = (*matches[0]).clone();
+        // Claim the candidate so no other baseline row moves onto it.
+        let Some(mut matches) = candidates.remove(&key) else {
+            continue;
+        };
+        let to = (*matches.pop().expect("one candidate")).clone();
         let same_parent = rel_parent(&row.rel) == rel_parent(&to);
         moves.push(if same_parent {
             Op::RenameRemote {
@@ -485,7 +538,7 @@ fn detect_local_dir_moves(
 ) {
     let mut missing_dirs: Vec<&RelPath> = Vec::new();
     let mut new_dirs: Vec<&RelPath> = Vec::new();
-    for (rel, row) in &input.baseline {
+    for (rel, row) in input.baseline {
         if !row.local.is_dir || resolved.contains_key(rel) {
             continue;
         }
@@ -500,7 +553,7 @@ fn detect_local_dir_moves(
             missing_dirs.push(rel);
         }
     }
-    for (rel, l) in &input.local {
+    for (rel, l) in input.local {
         if !l.is_dir {
             continue;
         }
@@ -510,7 +563,13 @@ fn detect_local_dir_moves(
         new_dirs.push(rel);
     }
 
+    // Targets already claimed by earlier move detection cannot be reused.
+    let mut used_targets: HashSet<RelPath> = resolved.values().cloned().collect();
+
     for from in missing_dirs {
+        if resolved.contains_key(from) || has_resolved_ancestor(from, resolved) {
+            continue;
+        }
         let rows: Vec<&BaselineRow> = input
             .baseline
             .values()
@@ -537,6 +596,9 @@ fn detect_local_dir_moves(
             .collect();
         let mut matches: Vec<&RelPath> = Vec::new();
         for to in &new_dirs {
+            if used_targets.contains(*to) {
+                continue;
+            }
             let target_files: BTreeSet<RelPath> = input
                 .local
                 .iter()
@@ -551,6 +613,7 @@ fn detect_local_dir_moves(
             continue; // ambiguous: fall back to safe delete+re-upload
         }
         let to = (*matches[0]).clone();
+        used_targets.insert(to.clone());
 
         // One op moves the whole directory (its children move with it):
         // a rename when the parent stays the same, a move otherwise.
@@ -577,6 +640,11 @@ fn detect_local_dir_moves(
 
 fn rel_parent(rel: &RelPath) -> RelPath {
     rel[..rel.len().saturating_sub(1)].to_vec()
+}
+
+/// True when any ancestor of `rel` is already consumed by a move.
+fn has_resolved_ancestor(rel: &RelPath, resolved: &HashMap<RelPath, RelPath>) -> bool {
+    (1..rel.len()).any(|i| resolved.contains_key(&rel[..i]))
 }
 
 fn rel_under(rel: &RelPath, dir: &RelPath) -> bool {

@@ -39,60 +39,66 @@ fn row(rel: &[&str], local: LocalStat, remote: RemoteStat, missing: u32) -> (Rel
 }
 
 struct InputBuilder {
-    input: PlanInput,
+    baseline: HashMap<RelPath, BaselineRow>,
+    local: HashMap<RelPath, LocalStat>,
+    remote: HashMap<RelPath, RemoteStat>,
+    complete_scan: bool,
+    policy: ConflictPolicy,
 }
 
 impl InputBuilder {
     fn new() -> Self {
         Self {
-            input: PlanInput {
-                baseline: HashMap::new(),
-                local: HashMap::new(),
-                remote: HashMap::new(),
-                complete_scan: true,
-                policy: ConflictPolicy::KeepBoth,
-            },
+            baseline: HashMap::new(),
+            local: HashMap::new(),
+            remote: HashMap::new(),
+            complete_scan: true,
+            policy: ConflictPolicy::KeepBoth,
         }
     }
 
     fn incomplete(mut self) -> Self {
-        self.input.complete_scan = false;
+        self.complete_scan = false;
         self
     }
 
     fn policy(mut self, p: ConflictPolicy) -> Self {
-        self.input.policy = p;
+        self.policy = p;
         self
     }
 
     fn base(mut self, rel: &[&str], l: LocalStat, r: RemoteStat) -> Self {
         let (k, v) = row(rel, l, r, 0);
-        self.input.baseline.insert(k, v);
+        self.baseline.insert(k, v);
         self
     }
 
     fn base_missing(mut self, rel: &[&str], l: LocalStat, r: RemoteStat, missing: u32) -> Self {
         let (k, v) = row(rel, l, r, missing);
-        self.input.baseline.insert(k, v);
+        self.baseline.insert(k, v);
         self
     }
 
     fn local(mut self, rel: &[&str], l: LocalStat) -> Self {
-        self.input
-            .local
+        self.local
             .insert(rel.iter().map(|s| s.to_string()).collect(), l);
         self
     }
 
     fn remote(mut self, rel: &[&str], r: RemoteStat) -> Self {
-        self.input
-            .remote
+        self.remote
             .insert(rel.iter().map(|s| s.to_string()).collect(), r);
         self
     }
 
     fn go(self) -> Vec<Op> {
-        plan(&self.input)
+        plan(&PlanInput {
+            baseline: &self.baseline,
+            local: &self.local,
+            remote: &self.remote,
+            complete_scan: self.complete_scan,
+            policy: self.policy,
+        })
     }
 }
 
@@ -190,7 +196,8 @@ fn initial_conflict_respects_policies() {
     assert_eq!(
         ops,
         vec![Op::DownloadFile {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: Some(lstat(false, 5, 1000)),
         }]
     );
 }
@@ -253,7 +260,8 @@ fn remote_changed_downloads() {
     assert_eq!(
         ops,
         vec![Op::DownloadFile {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: Some(lstat(false, 5, 1000)),
         }]
     );
 }
@@ -296,7 +304,8 @@ fn both_changed_conflict_matrix() {
     assert_eq!(
         ops,
         vec![Op::DownloadFile {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: Some(lstat(false, 6, 2000)),
         }]
     );
 }
@@ -362,7 +371,8 @@ fn remote_deleted_mirrors_after_one_complete_scan() {
     assert_eq!(
         build(1).go(),
         vec![Op::DeleteLocal {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: Some(lstat(false, 5, 1000)),
         }],
         "one confirming scan removes the unmodified local copy outright"
     );
@@ -399,7 +409,8 @@ fn remote_deleted_but_local_changed_respects_policy() {
     assert_eq!(
         ops,
         vec![Op::TrashLocal {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: Some(lstat(false, 9, 2000)),
         }]
     );
 }
@@ -424,14 +435,16 @@ fn local_deleted_but_remote_changed_respects_policy() {
     assert_eq!(
         ops,
         vec![Op::DownloadFile {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: None,
         }]
     );
     let ops = build(ConflictPolicy::RemoteWins).go();
     assert_eq!(
         ops,
         vec![Op::DownloadFile {
-            rel: vec!["a.txt".into()]
+            rel: vec!["a.txt".into()],
+            expected_local: None,
         }]
     );
     let ops = build(ConflictPolicy::LocalWins).go();
@@ -479,6 +492,7 @@ fn remote_file_move_is_detected_by_uid() {
         vec![Op::MoveLocal {
             from: vec!["a.txt".into()],
             to: vec!["renamed.txt".into()],
+            expected_local: Some(lstat(false, 5, 1000)),
         }]
     );
 }
@@ -608,4 +622,77 @@ fn deletions_are_children_before_parents() {
         "trash-remote [\"docs\", \"a.txt\"]"
     );
     assert_eq!(ops[positions[1]].to_string(), "trash-remote [\"docs\"]");
+}
+
+#[test]
+fn remote_dir_rename_consumes_whole_subtree() {
+    let ops = InputBuilder::new()
+        .base(&["docs"], lstat(true, 0, 10), rstat("d1", true, 0, ""))
+        .base(
+            &["docs", "a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .base(
+            &["docs", "b.txt"],
+            lstat(false, 7, 1100),
+            rstat("u2", false, 7, "2026-01-02T00:00:00.000Z"),
+        )
+        .local(&["docs"], lstat(true, 0, 10))
+        .local(&["docs", "a.txt"], lstat(false, 5, 1000))
+        .local(&["docs", "b.txt"], lstat(false, 7, 1100))
+        .remote(&["renamed"], rstat("d1", true, 0, ""))
+        .remote(
+            &["renamed", "a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .remote(
+            &["renamed", "b.txt"],
+            rstat("u2", false, 7, "2026-01-02T00:00:00.000Z"),
+        )
+        .go();
+    assert_eq!(
+        ops,
+        vec![Op::MoveLocal {
+            from: vec!["docs".into()],
+            to: vec!["renamed".into()],
+            expected_local: Some(lstat(true, 0, 10)),
+        }],
+        "one dir move must consume the whole subtree: {ops:?}"
+    );
+}
+
+#[test]
+fn colliding_move_targets_are_claimed_once() {
+    let ops = InputBuilder::new()
+        .base(
+            &["a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .base(
+            &["b.txt"],
+            lstat(false, 5, 1000),
+            rstat("u2", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .local(&["c.txt"], lstat(false, 5, 1000))
+        .remote(
+            &["a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .remote(
+            &["b.txt"],
+            rstat("u2", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .go();
+    let moves: Vec<_> = ops
+        .iter()
+        .filter(|o| matches!(o, Op::RenameRemote { .. } | Op::MoveRemote { .. }))
+        .collect();
+    assert_eq!(moves.len(), 1, "one source claims the target: {ops:?}");
+    assert!(
+        ops.iter()
+            .any(|o| matches!(o, Op::TrashRemote { rel, .. } if rel == &vec!["b.txt".to_string()])),
+        "the other source falls back to trash: {ops:?}"
+    );
 }

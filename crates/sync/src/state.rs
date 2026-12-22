@@ -26,46 +26,33 @@ pub struct StateDb {
     conn: rusqlite::Connection,
 }
 
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS baseline (
+    rel TEXT PRIMARY KEY,
+    local_is_dir INTEGER NOT NULL,
+    local_size INTEGER NOT NULL,
+    local_mtime_ms INTEGER NOT NULL,
+    remote_uid TEXT NOT NULL,
+    remote_is_dir INTEGER NOT NULL,
+    remote_fingerprint TEXT NOT NULL,
+    remote_missing INTEGER NOT NULL DEFAULT 0
+);";
+
 impl StateDb {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = rusqlite::Connection::open(path)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS baseline (
-                rel TEXT PRIMARY KEY,
-                local_is_dir INTEGER NOT NULL,
-                local_size INTEGER NOT NULL,
-                local_mtime_ms INTEGER NOT NULL,
-                remote_uid TEXT NOT NULL,
-                remote_is_dir INTEGER NOT NULL,
-                remote_fingerprint TEXT NOT NULL,
-                remote_missing INTEGER NOT NULL DEFAULT 0
-            );",
-        )?;
+        conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
 
     /// Open an in-memory database (tests).
     pub fn in_memory() -> Result<Self> {
         let conn = rusqlite::Connection::open_in_memory()?;
-        let this = Self { conn };
-        this.conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE baseline (
-                rel TEXT PRIMARY KEY,
-                local_is_dir INTEGER NOT NULL,
-                local_size INTEGER NOT NULL,
-                local_mtime_ms INTEGER NOT NULL,
-                remote_uid TEXT NOT NULL,
-                remote_is_dir INTEGER NOT NULL,
-                remote_fingerprint TEXT NOT NULL,
-                remote_missing INTEGER NOT NULL DEFAULT 0
-            );",
-        )?;
-        Ok(this)
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
     }
 
     /// Identity of the configured local↔remote pair. Guards against the

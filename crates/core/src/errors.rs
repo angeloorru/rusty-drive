@@ -183,6 +183,12 @@ impl Error {
             _ => None,
         }
     }
+
+    /// Offline-class failure: the CLI reported a network error, or it hung
+    /// until the command timeout (blackholed network: no RST, no refused).
+    pub fn is_offline(&self) -> bool {
+        self.kind() == Some(CliErrorKind::Offline) || matches!(self, Error::Timeout)
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +266,8 @@ mod tests {
         };
         assert_eq!(offline.kind(), Some(CliErrorKind::Offline));
         assert!(!offline.is_not_authenticated());
+        assert!(offline.is_offline());
+        assert!(Error::Timeout.is_offline());
 
         let auth = Error::CliFailed {
             code: Some(1),
@@ -267,6 +275,7 @@ mod tests {
             stderr: "You need to login first".into(),
         };
         assert!(auth.is_not_authenticated());
+        assert!(!auth.is_offline());
 
         assert_eq!(Error::Timeout.kind(), None);
         assert_eq!(Error::Other("x".into()).kind(), None);

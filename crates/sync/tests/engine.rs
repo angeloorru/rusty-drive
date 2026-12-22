@@ -542,3 +542,42 @@ async fn engine_reports_progress_and_creates_remote_root() {
     let counts: Vec<usize> = rx.try_iter().collect();
     assert!(!counts.is_empty(), "progress events flowed");
 }
+
+#[tokio::test]
+async fn both_deleted_row_is_pruned_and_never_confirms() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    engine.reconcile_once().await.unwrap();
+    assert_eq!(engine.db.rows().unwrap().len(), 1);
+
+    // Both sides disappear before any scan sees the remote deletion.
+    std::fs::remove_file(temp.path().join("root/a.txt")).unwrap();
+    cli.trash(&[RemotePath::root().join("a.txt").unwrap()])
+        .await
+        .unwrap();
+
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Idle {
+                confirm_soon: false,
+                incomplete: false
+            }
+        ),
+        "both-deleted must not keep confirm_soon true: {out:?}"
+    );
+    assert!(
+        engine.db.rows().unwrap().is_empty(),
+        "both-deleted baseline row must be pruned"
+    );
+    assert!(matches!(
+        engine.reconcile_once().await.unwrap(),
+        Outcome::Idle {
+            confirm_soon: false,
+            incomplete: false
+        }
+    ));
+}

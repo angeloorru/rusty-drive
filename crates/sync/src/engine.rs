@@ -2,13 +2,13 @@
 //! remote scan + plan + apply + re-scan + baseline reconcile. The caller
 //! (the app service) drives passes on a timer and on watcher hints.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use rusty_drive_core::{DriveCli, RemotePath};
 use tracing::{debug, warn};
 
-use crate::execute::Executor;
+use crate::execute::{ensure_remote_dir, Executor};
 use crate::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
 use crate::plan::{PlanInput, plan};
 use crate::scan::{scan_local, scan_remote};
@@ -118,9 +118,9 @@ impl<C: DriveCli + Clone> Engine<C> {
         let baseline = self.db.rows()?;
 
         let ops = plan(&PlanInput {
-            baseline: baseline.clone(),
-            local,
-            remote: remote.tree.clone(),
+            baseline: &baseline,
+            local: &local,
+            remote: &remote.tree,
             complete_scan: remote.complete,
             policy: self.policy,
         });
@@ -128,7 +128,8 @@ impl<C: DriveCli + Clone> Engine<C> {
         if ops.is_empty() {
             let mut confirm_soon = false;
             if remote.complete {
-                confirm_soon = self.update_missing_counters(&baseline, &remote.tree)? > 0;
+                confirm_soon =
+                    self.update_missing_counters(&baseline, &local, &remote.tree)? > 0;
             }
             return Ok(Outcome::Idle {
                 confirm_soon,
@@ -157,16 +158,17 @@ impl<C: DriveCli + Clone> Engine<C> {
         reconcile_baseline(&mut self.db, &ops, &local_after, &remote_after.tree)?;
         if remote_after.complete {
             let rows = self.db.rows()?;
-            let _ = self.update_missing_counters(&rows, &remote_after.tree)?;
+            let _ = self.update_missing_counters(&rows, &local_after, &remote_after.tree)?;
         } else {
             warn!("post-op remote scan incomplete; counters not updated");
         }
         // Settled = the freshly reconciled baseline produces no further
         // ops against the just-verified scans (pure CPU re-plan).
+        let rows = self.db.rows()?;
         let settled = plan(&PlanInput {
-            baseline: self.db.rows()?,
-            local: local_after.clone(),
-            remote: remote_after.tree.clone(),
+            baseline: &rows,
+            local: &local_after,
+            remote: &remote_after.tree,
             complete_scan: remote_after.complete,
             policy: self.policy,
         })
@@ -184,29 +186,25 @@ impl<C: DriveCli + Clone> Engine<C> {
     /// engine must never upload into a nonexistent parent).
     async fn ensure_remote_root(&self) -> crate::Result<()> {
         let segments = self.remote_root.segments();
-        let mut cur =
+        let base =
             RemotePath::parse(RemotePath::ROOT).map_err(|e| crate::Error::Path(e.to_string()))?;
-        for seg in segments.iter().skip(1) {
-            cur = cur
-                .join(seg)
-                .map_err(|e| crate::Error::Path(e.to_string()))?;
-            if self.cli.info(&cur).await.is_err() {
-                let parent = cur.parent().unwrap_or(cur.clone());
-                let _ = self.cli.create_folder(&parent, seg).await?;
-            }
-        }
+        let tail = segments.get(1..).unwrap_or(&[]);
+        let _ = ensure_remote_dir(&self.cli, &base, tail).await?;
         Ok(())
     }
 
     /// Bump the remote-missing counter of every baseline row whose remote
-    /// side was absent from this complete scan; reset it when present. A
-    /// clean idle pass performs no writes at all (counters already 0); the
-    /// rare flips commit in one transaction instead of one autocommit
-    /// UPDATE per row. Returns the number of counters bumped (potential
-    /// remote deletions seen for the first time).
+    /// side was absent from this complete scan; reset it when present.
+    /// Rows whose local side is gone too (both-deleted) are pruned instead
+    /// of bumping forever, so they cannot keep `confirm_soon` permanently
+    /// true. A clean idle pass performs no writes at all (counters already
+    /// 0); the rare flips commit in one transaction instead of one
+    /// autocommit UPDATE per row. Returns the number of counters bumped
+    /// (potential remote deletions seen for the first time).
     fn update_missing_counters(
         &mut self,
         rows: &HashMap<RelPath, BaselineRow>,
+        local: &HashMap<RelPath, LocalStat>,
         remote: &HashMap<RelPath, RemoteStat>,
     ) -> crate::Result<usize> {
         let mut bumped = 0usize;
@@ -216,6 +214,8 @@ impl<C: DriveCli + Clone> Engine<C> {
                     if row.remote_missing != 0 {
                         db.reset_remote_missing(rel)?;
                     }
+                } else if !local.contains_key(rel) {
+                    db.delete_row(rel)?;
                 } else {
                     db.bump_remote_missing(rel)?;
                     bumped += 1;
@@ -237,7 +237,6 @@ fn has_local_writes(ops: &[Op]) -> bool {
             Op::CreateLocalDir { .. }
                 | Op::DownloadFile { .. }
                 | Op::DownloadAs { .. }
-                | Op::RenameLocal { .. }
                 | Op::MoveLocal { .. }
                 | Op::TrashLocal { .. }
                 | Op::DeleteLocal { .. }
@@ -255,65 +254,94 @@ fn reconcile_baseline(
     local: &HashMap<RelPath, LocalStat>,
     remote: &HashMap<RelPath, RemoteStat>,
 ) -> crate::Result<()> {
-    for op in ops {
-        match op {
-            Op::CreateRemoteDir { rel }
-            | Op::CreateLocalDir { rel }
-            | Op::UploadFile { rel }
-            | Op::DownloadFile { rel } => {
-                if let (Some(l), Some(r)) = (local.get(rel), remote.get(rel)) {
-                    db.upsert_row(&BaselineRow {
-                        rel: rel.clone(),
-                        local: l.clone(),
-                        remote: r.clone(),
-                        remote_missing: 0,
-                    })?;
-                } else {
-                    debug!(rel = ?rel, op = %op, "op did not verify; will re-plan");
+    // One transaction, one baseline read: ops apply to the in-memory map
+    // and only the final diff is written back (a failure midway rolls back
+    // every write). A local folder delete emits one op per child, so
+    // rereading and rewriting the whole table per op was quadratic.
+    db.transaction(|db| {
+        let mut rows = db.rows()?;
+        let mut dirty: HashSet<RelPath> = HashSet::new();
+        let mut removed: HashSet<RelPath> = HashSet::new();
+        for op in ops {
+            match op {
+                Op::CreateRemoteDir { rel }
+                | Op::CreateLocalDir { rel }
+                | Op::UploadFile { rel }
+                | Op::DownloadFile { rel, .. } => {
+                    if let (Some(l), Some(r)) = (local.get(rel), remote.get(rel)) {
+                        rows.insert(
+                            rel.clone(),
+                            BaselineRow {
+                                rel: rel.clone(),
+                                local: l.clone(),
+                                remote: r.clone(),
+                                remote_missing: 0,
+                            },
+                        );
+                        dirty.insert(rel.clone());
+                    } else {
+                        debug!(rel = ?rel, op = %op, "op did not verify; will re-plan");
+                    }
                 }
-            }
-            Op::DownloadAs { to, .. } => {
-                // Both sides hold the copy after the follow-up upload.
-                if let (Some(l), Some(r)) = (local.get(to), remote.get(to)) {
-                    db.upsert_row(&BaselineRow {
-                        rel: to.clone(),
-                        local: l.clone(),
-                        remote: r.clone(),
-                        remote_missing: 0,
-                    })?;
+                Op::DownloadAs { to, .. } => {
+                    // Both sides hold the copy after the follow-up upload.
+                    if let (Some(l), Some(r)) = (local.get(to), remote.get(to)) {
+                        rows.insert(
+                            to.clone(),
+                            BaselineRow {
+                                rel: to.clone(),
+                                local: l.clone(),
+                                remote: r.clone(),
+                                remote_missing: 0,
+                            },
+                        );
+                        dirty.insert(to.clone());
+                    }
                 }
-            }
-            Op::RenameRemote { from, to }
-            | Op::MoveRemote { from, to }
-            | Op::RenameLocal { from, to }
-            | Op::MoveLocal { from, to } => {
-                rewrite_rows(db, from, to)?;
-            }
-            Op::TrashRemote { rel, .. } | Op::TrashLocal { rel } | Op::DeleteLocal { rel } => {
-                let rels: Vec<RelPath> = db.rows()?.keys().cloned().collect();
-                for r in rels {
-                    if r == *rel || r.starts_with(rel) {
-                        db.delete_row(&r)?;
+                Op::RenameRemote { from, to }
+                | Op::MoveRemote { from, to }
+                | Op::MoveLocal { from, to, .. } => {
+                    let moved: Vec<(RelPath, BaselineRow)> = rows
+                        .iter()
+                        .filter(|(rel, _)| *rel == from || rel.starts_with(from))
+                        .map(|(rel, row)| (rel.clone(), row.clone()))
+                        .collect();
+                    for (rel, mut row) in moved {
+                        rows.remove(&rel);
+                        removed.insert(rel.clone());
+                        let suffix = &rel[from.len()..];
+                        let new_rel: RelPath = to.iter().chain(suffix).cloned().collect();
+                        row.rel = new_rel.clone();
+                        rows.insert(new_rel.clone(), row);
+                        dirty.insert(new_rel);
+                    }
+                }
+                Op::TrashRemote { rel, .. }
+                | Op::TrashLocal { rel, .. }
+                | Op::DeleteLocal { rel, .. } => {
+                    let gone: Vec<RelPath> = rows
+                        .keys()
+                        .filter(|r| *r == rel || r.starts_with(rel))
+                        .cloned()
+                        .collect();
+                    for r in gone {
+                        rows.remove(&r);
+                        removed.insert(r);
                     }
                 }
             }
         }
-    }
-    Ok(())
-}
-
-fn rewrite_rows(db: &mut StateDb, from: &RelPath, to: &RelPath) -> crate::Result<()> {
-    let rows: Vec<(RelPath, BaselineRow)> = db
-        .rows()?
-        .into_iter()
-        .filter(|(rel, _)| rel == from || rel.starts_with(from))
-        .collect();
-    for (rel, mut row) in rows {
-        let suffix = &rel[from.len()..];
-        let new_rel: RelPath = to.iter().chain(suffix).cloned().collect();
-        db.delete_row(&rel)?;
-        row.rel = new_rel.clone();
-        db.upsert_row(&row)?;
-    }
+        for rel in removed {
+            if !rows.contains_key(&rel) {
+                db.delete_row(&rel)?;
+            }
+        }
+        for rel in dirty {
+            if let Some(row) = rows.get(&rel) {
+                db.upsert_row(row)?;
+            }
+        }
+        Ok(())
+    })?;
     Ok(())
 }

@@ -23,6 +23,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("invalid remote path: {0}")]
     Path(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("{0}")]
     Other(String),
 }
@@ -39,8 +41,7 @@ impl Error {
     /// Offline-class failure: the CLI reported a network error, or it hung
     /// until the command timeout (blackholed network).
     pub fn is_offline(&self) -> bool {
-        self.kind() == Some(rusty_drive_core::CliErrorKind::Offline)
-            || matches!(self, Error::Core(rusty_drive_core::Error::Timeout))
+        matches!(self, Error::Core(e) if e.is_offline())
     }
 }
 

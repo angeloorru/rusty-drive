@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusty_drive_core::{DriveCli, NodeType, RemotePath};
+use rusty_drive_core::{CliErrorKind, DriveCli, NodeType, RemotePath};
 use tracing::{debug, warn};
 
 use crate::model::{LocalStat, RelPath, RemoteStat};
@@ -72,13 +72,6 @@ pub struct RemoteScan {
     pub offline: bool,
 }
 
-/// Offline-class failure: the CLI reported a network error, or it hung
-/// until the command timeout (blackholed network: no RST, no refused).
-fn is_offline(e: &rusty_drive_core::Error) -> bool {
-    e.kind() == Some(rusty_drive_core::CliErrorKind::Offline)
-        || matches!(e, rusty_drive_core::Error::Timeout)
-}
-
 /// Recursively scan the remote subtree rooted at `remote_root`.
 ///
 /// Listing goes out in breadth-first waves with bounded concurrency: each
@@ -112,14 +105,37 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                 let permit = sem.clone().acquire_owned();
                 async move {
                     // The semaphore bounds the number of concurrent CLI
-                    // processes across the whole wave.
+                    // processes across the whole wave. Retries happen
+                    // inside this future so they keep their permit and run
+                    // concurrently with the other listings.
                     let _permit = permit.await;
-                    let children = cli.list(&dir).await;
-                    (dir, rel, children)
+                    for attempt in 0..4u64 {
+                        match cli.list(&dir).await {
+                            Ok(children) => return (dir, rel, Ok(children)),
+                            Err(e)
+                                if e.kind() == Some(CliErrorKind::Throttled) && attempt < 3 =>
+                            {
+                                warn!(
+                                    error = %e,
+                                    dir = %dir,
+                                    attempt = attempt + 1,
+                                    "throttled listing, retrying"
+                                );
+                                tokio::time::sleep(std::time::Duration::from_secs(
+                                    2 * (attempt + 1),
+                                ))
+                                .await;
+                            }
+                            Err(e) => return (dir, rel, Err(e)),
+                        }
+                    }
+                    unreachable!()
                 }
             })
             .collect();
         let mut next_frontier: Vec<(RemotePath, RelPath)> = Vec::new();
+        let mut failure = false;
+        let mut offline = false;
         while let Some((dir, rel, children)) = futures.next().await {
             dirs_scanned += 1;
             if dirs_scanned % 50 == 0 {
@@ -132,54 +148,16 @@ pub async fn scan_remote<C: DriveCli + Clone>(
             let children = match children {
                 Ok(children) => children,
                 Err(e) => {
-                    // Retry throttled listings a few times with backoff
-                    // (parallel scans trip the service rate limits); any
-                    // other failure makes the scan incomplete, the
-                    // planner must not plan deletes or moves from it.
-                    if e.kind() == Some(rusty_drive_core::CliErrorKind::Throttled) {
-                        let mut ok = None;
-                        let mut offline = is_offline(&e);
-                        for attempt in 0..3u64 {
-                            tokio::time::sleep(std::time::Duration::from_secs(2 * (attempt + 1)))
-                                .await;
-                            match cli.list(&dir).await {
-                                Ok(children) => {
-                                    ok = Some(children);
-                                    break;
-                                }
-                                Err(e2) => {
-                                    offline |= is_offline(&e2);
-                                    warn!(
-                                        error = %e2,
-                                        dir = %dir,
-                                        attempt = attempt + 1,
-                                        "throttled listing, retrying"
-                                    );
-                                }
-                            }
-                        }
-                        match ok {
-                            Some(children) => children,
-                            None => {
-                                warn!(error = %e, dir = %dir, "remote scan incomplete after retries");
-                                return Ok(RemoteScan {
-                                    tree,
-                                    complete: false,
-                                    offline,
-                                });
-                            }
-                        }
-                    } else {
-                        warn!(error = %e, dir = %dir, "remote scan incomplete");
-                        return Ok(RemoteScan {
-                            tree,
-                            complete: false,
-                            offline: is_offline(&e),
-                        });
-                    }
+                    // Any failure makes the scan incomplete, the planner
+                    // must not plan deletes or moves from it. Keep draining
+                    // the wave so in-flight listings are not dropped.
+                    warn!(error = %e, dir = %dir, "remote scan incomplete");
+                    failure = true;
+                    offline |= e.is_offline();
+                    continue;
                 }
             };
-            for node in children {
+            for mut node in children {
                 if !matches!(node.node_type, NodeType::File | NodeType::Folder) {
                     debug!(uid = %node.uid, "skipping unsupported node kind");
                     continue;
@@ -187,19 +165,26 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                 if !visited.insert(node.uid.clone()) {
                     continue; // cycle guard
                 }
-                let Some(name) = node.name.clone() else {
+                let Some(name) = node.name.take() else {
                     warn!(uid = %node.uid, "skipping undecryptable node");
                     continue;
                 };
                 let mut rel_child = rel.clone();
                 rel_child.push(name.clone());
-                let stat = RemoteStat::from_node(&node);
+                let stat = RemoteStat::from_owned_node(node);
                 if stat.is_dir {
                     let child_dir = dir.join(&name)?;
                     next_frontier.push((child_dir, rel_child.clone()));
                 }
                 tree.insert(rel_child, stat);
             }
+        }
+        if failure {
+            return Ok(RemoteScan {
+                tree,
+                complete: false,
+                offline,
+            });
         }
         frontier = next_frontier;
     }
@@ -211,7 +196,7 @@ pub async fn scan_remote<C: DriveCli + Clone>(
     })
 }
 
-fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     use std::os::unix::fs::MetadataExt;
     meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
 }

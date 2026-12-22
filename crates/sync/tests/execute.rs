@@ -2,11 +2,21 @@
 //! and fallback branches that the engine tests do not reach.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rusty_drive_core::mock::InMemoryCli;
 use rusty_drive_core::{DriveCli, NodeType, RemoteNode, RemotePath};
 use rusty_drive_sync::execute::{Executor, move_into_place};
 use rusty_drive_sync::model::{Op, RelPath};
+use rusty_drive_sync::scan::scan_local;
+
+/// Serializes tests that mutate the process-wide XDG_DATA_HOME variable.
+fn xdg_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
     RemoteNode {
@@ -78,7 +88,7 @@ fn local_and_remote_paths_escape_odd_segments() {
 }
 
 #[tokio::test]
-async fn create_local_dir_and_local_renames() {
+async fn create_local_dir_and_local_moves() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
     let cli = InMemoryCli::new();
@@ -97,17 +107,23 @@ async fn create_local_dir_and_local_renames() {
     assert!(temp.path().join("root/docs").is_dir());
 
     std::fs::write(temp.path().join("root/docs/a.txt"), b"x").unwrap();
-    ex.apply(&[Op::RenameLocal {
-        from: vec!["docs".into(), "a.txt".into()],
+    let local = scan_local(&root).unwrap();
+    let from: RelPath = vec!["docs".into(), "a.txt".into()];
+    ex.apply(&[Op::MoveLocal {
+        from: from.clone(),
         to: vec!["docs".into(), "b.txt".into()],
+        expected_local: Some(local[&from].clone()),
     }])
     .await
     .unwrap();
     assert!(temp.path().join("root/docs/b.txt").is_file());
 
+    let local = scan_local(&root).unwrap();
+    let from: RelPath = vec!["docs".into(), "b.txt".into()];
     ex.apply(&[Op::MoveLocal {
-        from: vec!["docs".into(), "b.txt".into()],
+        from: from.clone(),
         to: vec!["top.txt".into()],
+        expected_local: Some(local[&from].clone()),
     }])
     .await
     .unwrap();
@@ -134,6 +150,7 @@ async fn download_as_lands_the_conflict_copy() {
     ex.apply(&[Op::DownloadAs {
         from: vec!["a.txt".into()],
         to: vec!["a (conflict).txt".into()],
+        expected_local: None,
     }])
     .await
     .unwrap();
@@ -170,8 +187,11 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
+    let local = scan_local(&root).unwrap();
+    let docs: RelPath = vec!["docs".into()];
     ex.apply(&[Op::DeleteLocal {
-        rel: vec!["docs".into()],
+        rel: docs.clone(),
+        expected_local: Some(local[&docs].clone()),
     }])
     .await
     .unwrap();
@@ -179,19 +199,24 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
 
     // Already-gone is success.
     ex.apply(&[Op::DeleteLocal {
-        rel: vec!["docs".into()],
+        rel: docs.clone(),
+        expected_local: Some(local[&docs].clone()),
     }])
     .await
     .unwrap();
 
     // TrashLocal: contained XDG trash via XDG_DATA_HOME (no other test in
     // this binary touches that variable).
+    let local = scan_local(&root).unwrap();
+    let a: RelPath = vec!["a.txt".into()];
+    let _guard = xdg_lock();
     let old = std::env::var_os("XDG_DATA_HOME");
-    // SAFETY: no concurrent XDG_DATA_HOME user in this test binary.
+    // SAFETY: serialized by xdg_lock in this test binary.
     unsafe { std::env::set_var("XDG_DATA_HOME", temp.path()) };
     let result = ex
         .apply(&[Op::TrashLocal {
-            rel: vec!["a.txt".into()],
+            rel: a.clone(),
+            expected_local: Some(local[&a].clone()),
         }])
         .await;
     match old {
@@ -293,17 +318,21 @@ async fn trash_local_falls_back_to_quarantine() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+    let local = scan_local(&root).unwrap();
+    let a: RelPath = vec!["a.txt".into()];
 
     // Point XDG_DATA_HOME at a FILE: the trash library cannot create its
     // directory tree, so the executor quarantines instead.
     let blocker = temp.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
+    let _guard = xdg_lock();
     let old = std::env::var_os("XDG_DATA_HOME");
-    // SAFETY: no concurrent XDG_DATA_HOME user in this test binary.
+    // SAFETY: serialized by xdg_lock in this test binary.
     unsafe { std::env::set_var("XDG_DATA_HOME", &blocker) };
     let result = ex
         .apply(&[Op::TrashLocal {
-            rel: vec!["a.txt".into()],
+            rel: a.clone(),
+            expected_local: Some(local[&a].clone()),
         }])
         .await;
     match old {
@@ -351,8 +380,197 @@ async fn failing_transfer_summaries_are_errors() {
     let err = ex
         .apply(&[Op::DownloadFile {
             rel: vec!["b.txt".into()],
+            expected_local: None,
         }])
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Download failed"), "{err}");
+}
+
+#[tokio::test]
+async fn trash_remote_verifies_expected_uid() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.seed(
+        node("u1", "root", "a.txt", NodeType::File),
+        b"remote".to_vec(),
+    )
+    .await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+
+    let err = ex
+        .apply(&[Op::TrashRemote {
+            rel: vec!["a.txt".into()],
+            expect_uid: "someone-else".into(),
+        }])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, rusty_drive_sync::Error::Conflict(_)),
+        "{err:?}"
+    );
+    assert!(cli
+        .snapshot()
+        .await
+        .iter()
+        .any(|n| n.uid == "u1" && n.trash_time.is_none()));
+
+    ex.apply(&[Op::TrashRemote {
+        rel: vec!["a.txt".into()],
+        expect_uid: "u1".into(),
+    }])
+    .await
+    .unwrap();
+    assert!(cli
+        .snapshot()
+        .await
+        .iter()
+        .any(|n| n.uid == "u1" && n.trash_time.is_some()));
+}
+
+#[tokio::test]
+async fn download_refuses_to_overwrite_local_edit_after_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"scan").unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.seed(
+        node("u1", "root", "a.txt", NodeType::File),
+        b"remote".to_vec(),
+    )
+    .await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+
+    let local = scan_local(&root).unwrap();
+    let rel: RelPath = vec!["a.txt".into()];
+    // The user edits the file after the scan but before the download.
+    std::fs::write(temp.path().join("root/a.txt"), b"edited after scan").unwrap();
+    let err = ex
+        .apply(&[Op::DownloadFile {
+            rel: rel.clone(),
+            expected_local: Some(local[&rel].clone()),
+        }])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, rusty_drive_sync::Error::Conflict(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("root/a.txt")).unwrap(),
+        b"edited after scan"
+    );
+}
+
+#[tokio::test]
+async fn failed_download_cleans_private_staging_and_ignores_stale_files() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.seed(
+        node("u1", "root", "b.txt", NodeType::File),
+        b"fresh".to_vec(),
+    )
+    .await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+
+    // A leftover file from an older pass's shared staging directory must
+    // never be moved into the sync root.
+    let stale_dir = staging.join(format!("op-{}", std::process::id()));
+    std::fs::create_dir_all(&stale_dir).unwrap();
+    std::fs::write(stale_dir.join("b.txt"), b"stale").unwrap();
+
+    cli.fail_transfer_summaries(true).await;
+    let err = ex
+        .apply(&[Op::DownloadFile {
+            rel: vec!["b.txt".into()],
+            expected_local: None,
+        }])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Download failed"), "{err}");
+    assert_eq!(
+        std::fs::read_dir(&staging).unwrap().count(),
+        1,
+        "private staging dir must be cleaned on failure"
+    );
+
+    cli.fail_transfer_summaries(false).await;
+    ex.apply(&[Op::DownloadFile {
+        rel: vec!["b.txt".into()],
+        expected_local: None,
+    }])
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(temp.path().join("root/b.txt")).unwrap(),
+        b"fresh"
+    );
+}
+
+#[tokio::test]
+async fn quarantine_does_not_overwrite_same_basename() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root/a")).unwrap();
+    std::fs::create_dir_all(temp.path().join("root/b")).unwrap();
+    std::fs::write(temp.path().join("root/a/notes.txt"), b"first").unwrap();
+    std::fs::write(temp.path().join("root/b/notes.txt"), b"second").unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+    let local = scan_local(&root).unwrap();
+
+    let blocker = temp.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let _guard = xdg_lock();
+    let old = std::env::var_os("XDG_DATA_HOME");
+    // SAFETY: serialized by xdg_lock in this test binary.
+    unsafe { std::env::set_var("XDG_DATA_HOME", &blocker) };
+    let rel_a: RelPath = vec!["a".into(), "notes.txt".into()];
+    let rel_b: RelPath = vec!["b".into(), "notes.txt".into()];
+    let r1 = ex
+        .apply(&[Op::TrashLocal {
+            rel: rel_a.clone(),
+            expected_local: Some(local[&rel_a].clone()),
+        }])
+        .await;
+    let r2 = ex
+        .apply(&[Op::TrashLocal {
+            rel: rel_b.clone(),
+            expected_local: Some(local[&rel_b].clone()),
+        }])
+        .await;
+    match old {
+        Some(v) => unsafe { std::env::set_var("XDG_DATA_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_DATA_HOME") },
+    }
+    r1.unwrap();
+    r2.unwrap();
+    let contents: Vec<Vec<u8>> = std::fs::read_dir(&quarantine)
+        .unwrap()
+        .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(contents.len(), 2, "both files quarantined");
+    assert!(contents.contains(&b"first".to_vec()));
+    assert!(contents.contains(&b"second".to_vec()));
 }

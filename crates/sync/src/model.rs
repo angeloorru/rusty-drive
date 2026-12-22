@@ -40,15 +40,21 @@ pub struct RemoteStat {
 
 impl RemoteStat {
     pub fn from_node(node: &RemoteNode) -> Self {
+        Self::from_owned_node(node.clone())
+    }
+
+    /// Same as [`Self::from_node`], consuming the node to avoid cloning its
+    /// string fields.
+    pub(crate) fn from_owned_node(node: RemoteNode) -> Self {
         let fingerprint = if node.node_type == rusty_drive_core::NodeType::File {
             let size = node.claimed_size.unwrap_or(0);
-            let mtime = node.modification_time.clone().unwrap_or_default();
+            let mtime = node.modification_time.unwrap_or_default();
             format!("{size}:{mtime}")
         } else {
             String::new()
         };
         Self {
-            uid: node.uid.clone(),
+            uid: node.uid,
             is_dir: node.node_type == rusty_drive_core::NodeType::Folder,
             fingerprint,
         }
@@ -81,17 +87,18 @@ pub enum Op {
     },
     DownloadFile {
         rel: RelPath,
+        /// Local state observed by the scan at `rel` (`None` = path must
+        /// not exist); the executor refuses to overwrite anything else.
+        expected_local: Option<LocalStat>,
     },
     /// Download a remote file to a different local path (conflict copy).
     DownloadAs {
         from: RelPath,
         to: RelPath,
+        /// Local state observed by the scan at `to` (normally absent).
+        expected_local: Option<LocalStat>,
     },
     RenameRemote {
-        from: RelPath,
-        to: RelPath,
-    },
-    RenameLocal {
         from: RelPath,
         to: RelPath,
     },
@@ -100,10 +107,12 @@ pub enum Op {
         from: RelPath,
         to: RelPath,
     },
-    /// Cross-parent local move.
+    /// Local move following a remote move; `expected_local` is the local
+    /// state observed by the scan at `from` (`None` = path must not exist).
     MoveLocal {
         from: RelPath,
         to: RelPath,
+        expected_local: Option<LocalStat>,
     },
     /// Trash the remote node (recoverable; permanent delete never exists).
     TrashRemote {
@@ -114,6 +123,7 @@ pub enum Op {
     /// changes that exist nowhere else).
     TrashLocal {
         rel: RelPath,
+        expected_local: Option<LocalStat>,
     },
     /// Remove the local path outright. Used only for remote-originated
     /// deletions of an unmodified local copy: the cloud trash is the recovery
@@ -121,6 +131,7 @@ pub enum Op {
     /// locally modified files (those keep the OS trash path).
     DeleteLocal {
         rel: RelPath,
+        expected_local: Option<LocalStat>,
     },
 }
 
@@ -130,15 +141,14 @@ impl fmt::Display for Op {
             Op::CreateRemoteDir { rel } => write!(f, "create-remote-dir {rel:?}"),
             Op::CreateLocalDir { rel } => write!(f, "create-local-dir {rel:?}"),
             Op::UploadFile { rel } => write!(f, "upload {rel:?}"),
-            Op::DownloadFile { rel } => write!(f, "download {rel:?}"),
-            Op::DownloadAs { from, to } => write!(f, "download-as {from:?} -> {to:?}"),
+            Op::DownloadFile { rel, .. } => write!(f, "download {rel:?}"),
+            Op::DownloadAs { from, to, .. } => write!(f, "download-as {from:?} -> {to:?}"),
             Op::RenameRemote { from, to } => write!(f, "rename-remote {from:?} -> {to:?}"),
-            Op::RenameLocal { from, to } => write!(f, "rename-local {from:?} -> {to:?}"),
             Op::MoveRemote { from, to } => write!(f, "move-remote {from:?} -> {to:?}"),
-            Op::MoveLocal { from, to } => write!(f, "move-local {from:?} -> {to:?}"),
+            Op::MoveLocal { from, to, .. } => write!(f, "move-local {from:?} -> {to:?}"),
             Op::TrashRemote { rel, .. } => write!(f, "trash-remote {rel:?}"),
-            Op::TrashLocal { rel } => write!(f, "trash-local {rel:?}"),
-            Op::DeleteLocal { rel } => write!(f, "delete-local {rel:?}"),
+            Op::TrashLocal { rel, .. } => write!(f, "trash-local {rel:?}"),
+            Op::DeleteLocal { rel, .. } => write!(f, "delete-local {rel:?}"),
         }
     }
 }
@@ -155,10 +165,6 @@ pub enum ConflictPolicy {
     RemoteWins,
 }
 
-pub fn rel_of(segments: &[String]) -> RelPath {
-    segments.to_vec()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,20 +174,25 @@ mod tests {
         let rel: RelPath = vec!["a".into()];
         let from: RelPath = vec!["a".into()];
         let to: RelPath = vec!["b".into()];
+        let stat = LocalStat {
+            is_dir: false,
+            size: 5,
+            mtime_ms: 1000,
+        };
         let ops = vec![
             Op::CreateRemoteDir { rel: rel.clone() },
             Op::CreateLocalDir { rel: rel.clone() },
             Op::UploadFile { rel: rel.clone() },
-            Op::DownloadFile { rel: rel.clone() },
+            Op::DownloadFile {
+                rel: rel.clone(),
+                expected_local: None,
+            },
             Op::DownloadAs {
                 from: from.clone(),
                 to: to.clone(),
+                expected_local: None,
             },
             Op::RenameRemote {
-                from: from.clone(),
-                to: to.clone(),
-            },
-            Op::RenameLocal {
                 from: from.clone(),
                 to: to.clone(),
             },
@@ -192,13 +203,20 @@ mod tests {
             Op::MoveLocal {
                 from: from.clone(),
                 to: to.clone(),
+                expected_local: Some(stat.clone()),
             },
             Op::TrashRemote {
                 rel: rel.clone(),
                 expect_uid: "u1".into(),
             },
-            Op::TrashLocal { rel: rel.clone() },
-            Op::DeleteLocal { rel: rel.clone() },
+            Op::TrashLocal {
+                rel: rel.clone(),
+                expected_local: Some(stat.clone()),
+            },
+            Op::DeleteLocal {
+                rel: rel.clone(),
+                expected_local: Some(stat),
+            },
         ];
         for op in ops {
             assert!(!op.to_string().is_empty(), "{op:?}");
@@ -229,13 +247,6 @@ mod tests {
         dir.node_type = NodeType::Folder;
         dir.name = Some("docs".into());
         assert!(RemoteStat::from_node(&dir).is_dir);
-    }
-
-    #[test]
-    fn rel_of_builds_from_segments() {
-        assert_eq!(
-            rel_of(&["a".to_string(), "b".to_string()]),
-            vec!["a".to_string(), "b".to_string()]
-        );
+        assert!(RemoteStat::from_owned_node(dir).is_dir);
     }
 }
