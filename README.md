@@ -45,7 +45,7 @@ release. Install it directly:
 
 ```sh
 curl -fsSL https://angeloorru.github.io/rusty-drive/signing-key.gpg | sudo pacman-key --add -
-sudo pacman-key --lsign-key <key fingerprint>
+sudo pacman-key --lsign-key EFE8D2707C456EF83AA0D9999962C04BD2D034D9
 sudo pacman -U rusty-drive-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
