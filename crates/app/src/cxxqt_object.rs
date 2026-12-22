@@ -180,11 +180,20 @@ impl qobject::AppController {
         };
         let dark =
             matches!(new_status.as_str(), "offline" | "paused").then(tray::portal::read_dark);
+        // The DBus update is synchronous on the Qt thread; keep an eye on
+        // its cost (it gates the pollEvents drain).
+        let t0 = std::time::Instant::now();
         tray.update(
             changed.then_some(new_status.as_str()),
             tooltip,
             dark.unwrap_or(false),
         );
+        let elapsed = t0.elapsed();
+        if elapsed > std::time::Duration::from_millis(10) {
+            tracing::warn!(ms = elapsed.as_millis() as u64, "tray: slow DBus update");
+        } else {
+            tracing::debug!(ms = elapsed.as_millis() as u64, "tray: update");
+        }
         if changed && new_status == "error" {
             if let Some(detail) = error_detail {
                 tray.notify_error(&detail);

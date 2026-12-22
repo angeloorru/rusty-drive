@@ -32,7 +32,7 @@ sync engine, the tray indicator, and the GUI.
   - a baseline database prevents echo loops (own uploads are not seen
     as remote changes)
 - **Adaptive polling**: local file events trigger instant (debounced) passes;
-  settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; the settled state re-scans the remote every 5 s (near-realtime remote-change detection).
+  settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; the settled state re-scans the remote every 2 s (near-realtime remote-change detection).
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
 

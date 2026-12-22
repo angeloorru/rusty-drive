@@ -563,10 +563,10 @@ fn autostart_entry_exists() -> bool {
 /// Adaptive polling delays.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(30);
 /// Settled poll: the only way to detect remote-side changes (no push API).
-/// 5 s keeps remote propagation near-realtime; the cost is one remote
-/// listing (CLI spawn) every 5 s, Proton may throttle if this ever trips
+/// 2 s keeps remote propagation near-realtime; the cost is one remote
+/// listing (CLI spawn) every 2 s, Proton may throttle if this ever trips
 /// rate limits, which the scan's throttle backoff already handles.
-const IDLE_INTERVAL: Duration = Duration::from_secs(5);
+const IDLE_INTERVAL: Duration = Duration::from_secs(2);
 /// After an applied pass: wait briefly for the debounced watcher echo of
 /// writes (1 s quiet period), then run one confirm pass that
 /// flips the tray back to "synchronized" as soon as the state settles.
@@ -832,7 +832,12 @@ async fn sync_loop(
         while hints.try_recv().is_ok() {}
         info!("sync: pass starting");
         let _ = updates.send(pass_start_update(hint_wake));
+        let pass_start = std::time::Instant::now();
         let result = engine.reconcile_once().await;
+        debug!(
+            secs = pass_start.elapsed().as_secs_f64(),
+            "sync: pass duration"
+        );
         if let Err(e) = &result {
             if e.is_offline() {
                 info!(error = %e, "sync: offline");

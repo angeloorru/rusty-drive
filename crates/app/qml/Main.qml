@@ -18,7 +18,7 @@ ApplicationWindow {
     Timer {
         // Tray/status updates are pushed instantly by the service; this
         // timer is only the Qt-side drain, so it can be short.
-        interval: 100
+        interval: 50
         running: true
         repeat: true
         onTriggered: controller.pollEvents()
