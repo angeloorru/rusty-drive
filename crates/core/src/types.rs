@@ -196,7 +196,7 @@ pub struct TransferSummary {
 
 impl TransferSummary {
     pub fn ok(&self) -> bool {
-        self.failed_items == 0
+        self.failed_items == 0 && self.failures.is_empty()
     }
 }
 
@@ -249,6 +249,13 @@ mod tests {
         };
         assert!(s.ok());
         s.failed_items = 1;
+        assert!(!s.ok());
+        s.failed_items = 0;
+        s.failures.push(TransferFailure {
+            name: "a.txt".into(),
+            node_uid: None,
+            error: "quota".into(),
+        });
         assert!(!s.ok());
     }
 }

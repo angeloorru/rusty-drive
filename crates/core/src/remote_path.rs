@@ -22,7 +22,8 @@ impl RemotePath {
     }
 
     /// Parse and normalize a raw path (user input or CLI output).
-    /// Accepts exactly one trailing slash; "/" is the section root.
+    /// Accepts exactly one trailing slash; "/" is the section root, stored
+    /// as the empty string internally.
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         if s.is_empty() {
@@ -30,7 +31,7 @@ impl RemotePath {
         }
         let s = s.strip_suffix('/').unwrap_or(s);
         if s.is_empty() {
-            // Original input was "/": theb top-level sections root.
+            // Original input was "/": the top-level sections root.
             return Ok(Self(String::new()));
         }
         if !s.starts_with('/') {
@@ -56,14 +57,12 @@ impl RemotePath {
     where
         I: IntoIterator<Item = String>,
     {
-        let mut out = String::from("/");
-        for (i, seg) in segments.into_iter().enumerate() {
+        let mut out = String::new();
+        for seg in segments {
             if seg.is_empty() || seg == "." || seg == ".." {
                 return Err(Error::InvalidPath(format!("bad segment: {seg:?}")));
             }
-            if i > 0 {
-                out.push('/');
-            }
+            out.push('/');
             out.push_str(&escape_segment(&seg));
         }
         Ok(Self(out))
@@ -75,9 +74,7 @@ impl RemotePath {
             return Err(Error::InvalidPath(format!("bad name: {name:?}")));
         }
         let mut s = self.0.clone();
-        if !s.is_empty() {
-            s.push('/');
-        }
+        s.push('/');
         s.push_str(&escape_segment(name));
         Ok(Self(s))
     }
@@ -88,9 +85,7 @@ impl RemotePath {
             return Err(Error::InvalidPath(format!("bad uid: {uid:?}")));
         }
         let mut s = self.0.clone();
-        if !s.is_empty() {
-            s.push('/');
-        }
+        s.push('/');
         s.push_str(uid);
         Ok(Self(s))
     }
@@ -270,6 +265,24 @@ mod tests {
         assert!(!RemotePath::parse("/my-files/a").unwrap().is_section_root());
         assert_eq!(RemotePath::root().file_name().as_deref(), Some("my-files"));
         assert_eq!(RemotePath::parse("/").unwrap().file_name(), None);
+    }
+
+    #[test]
+    fn root_sentinel_joins_and_roundtrips_as_absolute_paths() {
+        let root = RemotePath::parse("/").unwrap();
+        let joined = root.join("my-files").unwrap();
+        assert_eq!(joined.as_str(), "/my-files");
+        assert_eq!(joined, RemotePath::root());
+        assert_eq!(root.join_uid("u1").unwrap().as_str(), "/u1");
+
+        let sibling = RemotePath::root().parent().unwrap().join("trash").unwrap();
+        assert_eq!(sibling.as_str(), "/trash");
+        assert_eq!(RemotePath::parse(sibling.as_str()).unwrap(), sibling);
+
+        let empty = RemotePath::from_segments(std::iter::empty()).unwrap();
+        assert_eq!(empty, root);
+        assert!(empty.segments().is_empty());
+        assert_eq!(empty.join("a").unwrap().as_str(), "/a");
     }
 
     #[test]

@@ -10,6 +10,15 @@ use std::path::PathBuf;
 use crate::remote_path::RemotePath;
 use crate::types::{DownloadOpts, NodeType, UploadOpts};
 
+/// Path argument as passed to the CLI; the root sentinel becomes "/".
+fn cli_path(p: &RemotePath) -> &str {
+    if p.as_str().is_empty() {
+        "/"
+    } else {
+        p.as_str()
+    }
+}
+
 pub fn version() -> Vec<OsString> {
     vec!["version".into()]
 }
@@ -28,7 +37,7 @@ pub fn list(path: &RemotePath, type_filter: Option<NodeType>) -> Vec<OsString> {
         v.push("-t".into());
         v.push(t.as_str().into());
     }
-    v.push(path.as_str().into());
+    v.push(cli_path(path).into());
     v.push("--json".into());
     v
 }
@@ -37,7 +46,7 @@ pub fn info(path: &RemotePath) -> Vec<OsString> {
     vec![
         "filesystem".into(),
         "info".into(),
-        path.as_str().into(),
+        cli_path(path).into(),
         "--json".into(),
     ]
 }
@@ -46,7 +55,7 @@ pub fn size(path: &RemotePath) -> Vec<OsString> {
     vec![
         "filesystem".into(),
         "size".into(),
-        path.as_str().into(),
+        cli_path(path).into(),
         "--json".into(),
     ]
 }
@@ -55,7 +64,7 @@ pub fn create_folder(parent: &RemotePath, name: &str) -> Vec<OsString> {
     vec![
         "filesystem".into(),
         "create-folder".into(),
-        parent.as_str().into(),
+        cli_path(parent).into(),
         name.into(),
         "--json".into(),
     ]
@@ -77,7 +86,7 @@ pub fn upload(local: &[PathBuf], parent: &RemotePath, opts: &UploadOpts) -> Vec<
     for p in local {
         v.push(p.as_os_str().to_owned());
     }
-    v.push(parent.as_str().into());
+    v.push(cli_path(parent).into());
     v.push("--json".into());
     v
 }
@@ -100,7 +109,7 @@ pub fn download(
         OsString::from(opts.folder_conflict.as_arg()),
     ];
     for p in remote {
-        v.push(p.as_str().into());
+        v.push(cli_path(p).into());
     }
     v.push(local_dir.as_os_str().to_owned());
     v.push("--json".into());
@@ -111,7 +120,7 @@ pub fn rename(path: &RemotePath, new_name: &str) -> Vec<OsString> {
     vec![
         "filesystem".into(),
         "rename".into(),
-        path.as_str().into(),
+        cli_path(path).into(),
         new_name.into(),
         "--json".into(),
     ]
@@ -121,9 +130,9 @@ pub fn move_nodes(paths: &[RemotePath], target_parent: &RemotePath) -> Vec<OsStr
     debug_assert!(!paths.is_empty(), "move needs at least one source path");
     let mut v = vec![OsString::from("filesystem"), OsString::from("move")];
     for p in paths {
-        v.push(p.as_str().into());
+        v.push(cli_path(p).into());
     }
-    v.push(target_parent.as_str().into());
+    v.push(cli_path(target_parent).into());
     v.push("--json".into());
     v
 }
@@ -132,7 +141,7 @@ pub fn trash(paths: &[RemotePath]) -> Vec<OsString> {
     debug_assert!(!paths.is_empty(), "trash needs at least one path");
     let mut v = vec![OsString::from("filesystem"), OsString::from("trash")];
     for p in paths {
-        v.push(p.as_str().into());
+        v.push(cli_path(p).into());
     }
     v.push("--json".into());
     v
@@ -142,7 +151,7 @@ pub fn restore(paths: &[RemotePath]) -> Vec<OsString> {
     debug_assert!(!paths.is_empty(), "restore needs at least one path");
     let mut v = vec![OsString::from("filesystem"), OsString::from("restore")];
     for p in paths {
-        v.push(p.as_str().into());
+        v.push(cli_path(p).into());
     }
     v.push("--json".into());
     v
@@ -191,6 +200,21 @@ mod tests {
         assert_eq!(
             size(&p),
             os(&["filesystem", "size", "/my-files/a b/c.txt", "--json"])
+        );
+    }
+
+    #[test]
+    fn golden_root_section_path_is_slash() {
+        let root = RemotePath::parse("/").unwrap();
+        assert_eq!(
+            list(&root, None),
+            os(&["filesystem", "list", "/", "--json"])
+        );
+        assert_eq!(info(&root), os(&["filesystem", "info", "/", "--json"]));
+        assert_eq!(size(&root), os(&["filesystem", "size", "/", "--json"]));
+        assert_eq!(
+            trash(std::slice::from_ref(&root)),
+            os(&["filesystem", "trash", "/", "--json"])
         );
     }
 

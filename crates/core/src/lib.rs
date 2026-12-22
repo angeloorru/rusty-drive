@@ -20,6 +20,7 @@ pub mod errors;
 pub mod keyring;
 pub mod locate;
 pub mod login;
+#[cfg(any(test, feature = "test-support"))]
 pub mod mock;
 pub mod parse;
 pub mod remote_path;

@@ -6,9 +6,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Proton Drive CLI not found ({0})")]
-    CliNotFound(String),
-
     #[error("Failed to launch the CLI: {0}")]
     Launch(#[from] std::io::Error),
 
@@ -19,9 +16,6 @@ pub enum Error {
         stderr: String,
     },
 
-    #[error("CLI output was not valid JSON: {0}")]
-    Json(#[from] serde_json::Error),
-
     #[error("CLI JSON output did not match the expected schema: {0}")]
     Schema(String),
 
@@ -30,9 +24,6 @@ pub enum Error {
 
     #[error("Operation timed out")]
     Timeout,
-
-    #[error("Operation cancelled")]
-    Cancelled,
 
     #[error("Invalid remote path: {0}")]
     InvalidPath(String),
@@ -44,8 +35,8 @@ pub enum Error {
     Other(String),
 }
 
-/// Classification of a failed CLI run, derived from stderr text and exit
-/// code. Substring-based and conservative: unmatched text falls back to
+/// Classification of a failed CLI run, derived from stderr text. Phrase and
+/// standalone-token matching, conservative: unmatched text falls back to
 /// [`CliErrorKind::Generic`] so callers never misread an unknown failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliErrorKind {
@@ -74,7 +65,7 @@ impl fmt::Display for CliErrorKind {
 }
 
 /// Classify a failed CLI run from its stderr (lowercased for matching).
-pub fn classify(exit_code: Option<i32>, stderr: &str) -> CliErrorKind {
+pub fn classify(stderr: &str) -> CliErrorKind {
     let s = stderr.to_lowercase();
 
     let rules: &[(CliErrorKind, &[&str])] = &[
@@ -101,12 +92,11 @@ pub fn classify(exit_code: Option<i32>, stderr: &str) -> CliErrorKind {
                 "session expired",
                 "unauthorized",
                 "refresh token",
-                "401",
             ],
         ),
         (
             CliErrorKind::Throttled,
-            &["429", "rate limit", "too many requests", "throttl"],
+            &["rate limit", "too many requests", "throttl"],
         ),
         (
             CliErrorKind::Quota,
@@ -114,7 +104,7 @@ pub fn classify(exit_code: Option<i32>, stderr: &str) -> CliErrorKind {
         ),
         (
             CliErrorKind::NotFound,
-            &["not found", "no such file", "no such node", "404"],
+            &["not found", "no such file", "no such node"],
         ),
         (
             CliErrorKind::Offline,
@@ -140,6 +130,19 @@ pub fn classify(exit_code: Option<i32>, stderr: &str) -> CliErrorKind {
         }
     }
 
+    // HTTP status codes match only as standalone tokens so filenames like
+    // `IMG_401.jpg` or `photo-429.jpg` do not trigger them.
+    let codes: &[(CliErrorKind, &str)] = &[
+        (CliErrorKind::NotAuthenticated, "401"),
+        (CliErrorKind::Throttled, "429"),
+        (CliErrorKind::NotFound, "404"),
+    ];
+    for (kind, code) in codes {
+        if contains_standalone(&s, code) {
+            return *kind;
+        }
+    }
+
     // The CLI reports some transient failures (e.g. cache-lock contention
     // between concurrent invocations) as a bare "====...====" banner with
     // no message. Treat those as throttled so callers retry with backoff.
@@ -148,10 +151,18 @@ pub fn classify(exit_code: Option<i32>, stderr: &str) -> CliErrorKind {
         return CliErrorKind::Throttled;
     }
 
-    // Exit-code fallbacks once probed (see docs/cli-surface.md); for now
-    // only the generic path remains.
-    let _ = exit_code;
     CliErrorKind::Generic
+}
+
+/// True when `needle` occurs in `haystack` without alphanumeric or path-like
+/// characters directly before or after it.
+fn contains_standalone(haystack: &str, needle: &str) -> bool {
+    haystack.match_indices(needle).any(|(i, _)| {
+        let before = haystack[..i].chars().next_back();
+        let after = haystack[i + needle.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'))
+            && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'))
+    })
 }
 
 impl Error {
@@ -208,15 +219,34 @@ mod tests {
             ),
         ];
         for (text, want) in cases {
-            assert_eq!(classify(Some(1), text), *want, "text: {text}");
+            assert_eq!(classify(text), *want, "text: {text}");
         }
+    }
+
+    #[test]
+    fn status_codes_match_only_standalone_tokens() {
+        assert_eq!(
+            classify("Node not found: /my-files/IMG_401.jpg"),
+            CliErrorKind::NotFound
+        );
+        assert_eq!(
+            classify("No such node: /my-files/photo-429.jpg"),
+            CliErrorKind::NotFound
+        );
+        assert_eq!(
+            classify("request failed with status 401"),
+            CliErrorKind::NotAuthenticated
+        );
+        assert_eq!(classify("got code 429"), CliErrorKind::Throttled);
+        assert_eq!(classify("got code 404"), CliErrorKind::NotFound);
+        assert_eq!(classify("file 401.bak"), CliErrorKind::Generic);
     }
 
     #[test]
     fn auth_takes_precedence_over_offline() {
         // "token" plus network words should still read as auth.
         assert_eq!(
-            classify(Some(1), "refresh token invalid: network error",),
+            classify("refresh token invalid: network error"),
             CliErrorKind::NotAuthenticated
         );
     }

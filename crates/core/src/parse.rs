@@ -37,9 +37,9 @@ pub fn parse_output(bytes: &[u8]) -> Result<Value> {
     }
 }
 
-/// First value found under any of the alias keys.
+/// First non-null value found under any of the alias keys.
 pub fn pick<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().find_map(|k| v.get(*k))
+    keys.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null()))
 }
 
 /// Nested lookup: walk each key as an object field, `None` on any miss.
@@ -52,31 +52,40 @@ pub fn pick_path<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
 }
 
 pub fn req_str(v: &Value, field: &str, aliases: &[&str]) -> Result<String> {
-    pick(v, aliases)
-        .and_then(Value::as_str)
+    aliases
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str))
         .map(str::to_owned)
         .ok_or_else(|| Error::Schema(format!("missing string field {field}")))
 }
 
 pub fn opt_str(v: &Value, aliases: &[&str]) -> Option<String> {
-    pick(v, aliases).and_then(Value::as_str).map(str::to_owned)
+    aliases
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str))
+        .map(str::to_owned)
 }
 
 /// A field that can be a string or a number (e.g. timestamps).
 pub fn opt_scalar(v: &Value, aliases: &[&str]) -> Option<String> {
-    match pick(v, aliases) {
+    aliases.iter().find_map(|k| match v.get(*k) {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Number(n)) => Some(n.to_string()),
         _ => None,
-    }
+    })
 }
 
 pub fn opt_u64(v: &Value, aliases: &[&str]) -> Option<u64> {
-    pick(v, aliases).and_then(Value::as_u64)
+    aliases
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_u64))
 }
 
 pub fn opt_bool(v: &Value, aliases: &[&str]) -> bool {
-    pick(v, aliases).and_then(Value::as_bool).unwrap_or(false)
+    aliases
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_bool))
+        .unwrap_or(false)
 }
 
 /// Parse one node object. Names may be absent (undecryptable/conflicting...
@@ -93,18 +102,20 @@ pub fn node(v: &Value) -> Result<RemoteNode> {
     // Real CLI: names are SDK Result values
     // `{"ok":true,"value":"..."}`. A plain string is accepted for
     // forward-compat; `ok:false`/missing means undecryptable → addressed
-    // by UID.
-    let name = match obj.get("name").or_else(|| obj.get("nodeName")) {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Object(map)) => {
-            if map.get("ok").and_then(Value::as_bool) == Some(true) {
-                map.get("value").and_then(Value::as_str).map(str::to_owned)
-            } else {
-                None
+    // by UID. Unusable aliases fall through to `nodeName`.
+    let name = ["name", "nodeName"]
+        .iter()
+        .find_map(|key| match obj.get(*key) {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Object(map)) => {
+                if map.get("ok").and_then(Value::as_bool) == Some(true) {
+                    map.get("value").and_then(Value::as_str).map(str::to_owned)
+                } else {
+                    None
+                }
             }
-        }
-        _ => None,
-    };
+            _ => None,
+        });
 
     let mut size = opt_u64(v, &["size", "totalStorageSize"]);
     let mut claimed_size = None;
@@ -163,7 +174,10 @@ pub fn transfer_summary(v: &Value) -> Result<TransferSummary> {
         failures: Vec::new(),
     };
 
-    if let Some(Value::Array(items)) = pick(v, &["skipped", "skips"]) {
+    if let Some(items) = ["skipped", "skips"]
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_array))
+    {
         for item in items {
             summary.skipped.push(TransferSkip {
                 name: opt_str(item, &["name", "fileName"]).unwrap_or_default(),
@@ -172,7 +186,10 @@ pub fn transfer_summary(v: &Value) -> Result<TransferSummary> {
         }
     }
 
-    if let Some(Value::Array(items)) = pick(v, &["failures", "failedItems"]) {
+    if let Some(items) = ["failures", "failedItems"]
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_array))
+    {
         for item in items {
             summary.failures.push(TransferFailure {
                 name: opt_str(item, &["name", "fileName"]).unwrap_or_default(),
@@ -186,6 +203,7 @@ pub fn transfer_summary(v: &Value) -> Result<TransferSummary> {
             });
         }
     }
+    summary.failed_items = summary.failed_items.max(summary.failures.len() as u64);
 
     Ok(summary)
 }
@@ -324,6 +342,38 @@ mod tests {
     }
 
     #[test]
+    fn aliases_skip_null_and_wrong_type_values() {
+        let v = json!({
+            "uid": null,
+            "nodeUid": "u1",
+            "name": null,
+            "nodeName": "a.txt",
+            "type": "file",
+            "size": null,
+            "totalStorageSize": 5,
+            "isShared": null,
+            "shared": true,
+        });
+        let n = node(&v).unwrap();
+        assert_eq!(n.uid, "u1");
+        assert_eq!(n.name.as_deref(), Some("a.txt"));
+        assert_eq!(n.size, Some(5));
+        assert!(n.is_shared);
+        assert_eq!(
+            pick(&v, &["missing", "name", "nodeUid"]),
+            Some(&json!("u1"))
+        );
+
+        // An unusable (undecryptable) `name` falls through to `nodeName`.
+        let v = json!({"uid": "u2", "type": "file", "name": {"ok": false}, "nodeName": "b.txt"});
+        assert_eq!(node(&v).unwrap().name.as_deref(), Some("b.txt"));
+
+        // A wrong-typed first alias does not mask a later valid one.
+        let v = json!({"uid": 1, "nodeUid": "u3", "type": "file"});
+        assert_eq!(node(&v).unwrap().uid, "u3");
+    }
+
+    #[test]
     fn summary_nested_counters() {
         let v = json!({
             "operation": "upload",
@@ -426,6 +476,20 @@ mod tests {
         assert_eq!(s.failures[0].name, "a.txt");
         assert_eq!(s.failures[0].error, "quota");
         assert_eq!(s.operation, Some(TransferOp::Upload));
+    }
+
+    #[test]
+    fn summary_failures_only_is_not_ok() {
+        let v = json!({"failures": [{"name": "a.txt", "error": "quota"}]});
+        let s = transfer_summary(&v).unwrap();
+        assert!(!s.ok());
+        assert_eq!(s.failed_items, 1);
+        assert_eq!(s.failures.len(), 1);
+
+        let v = json!({"failedItems": [{"name": "b.txt", "error": "rate limit"}]});
+        let s = transfer_summary(&v).unwrap();
+        assert!(!s.ok());
+        assert_eq!(s.failed_items, 1);
     }
 
     #[test]

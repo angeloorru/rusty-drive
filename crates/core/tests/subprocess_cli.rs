@@ -98,6 +98,39 @@ async fn login_that_exits_after_url_is_success() {
 }
 
 #[tokio::test]
+async fn login_drains_full_pipes_while_waiting() {
+    let cli = mock_cli("login-flood").with_caps(1024 * 1024, 1024);
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut attempt = cli.login().await.unwrap();
+        let url = attempt.wait_for_sign_in_url().await.unwrap();
+        assert!(url.is_some());
+        attempt.wait_exit().await.unwrap()
+    })
+    .await
+    .expect("login deadlocked on a full pipe");
+    assert!(done.success);
+    assert!(done.stderr_tail.chars().count() <= 1024);
+    assert!(done.stderr_tail.contains('e'));
+}
+
+#[tokio::test]
+async fn failed_command_classified_from_full_stderr() {
+    let cli = mock_cli("verbose-auth-error");
+    let err = cli.info(&RemotePath::root()).await.unwrap_err();
+    assert_eq!(err.kind(), Some(CliErrorKind::NotAuthenticated));
+}
+
+#[tokio::test]
+async fn trash_item_failure_is_an_error() {
+    let cli = mock_cli("trash-partial");
+    let err = cli
+        .trash(&[RemotePath::root().join("docs").unwrap()])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("n2"), "got: {err:?}");
+}
+
+#[tokio::test]
 async fn version_parses_leniently_from_any_output() {
     let cli = mock_cli("ok");
     let v = cli.version().await.unwrap();

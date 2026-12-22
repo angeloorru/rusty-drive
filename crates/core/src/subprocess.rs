@@ -132,6 +132,36 @@ pub(crate) fn env_pairs(env: &CliEnv) -> Vec<(OsString, OsString)> {
     pairs
 }
 
+/// Build a fully configured CLI command (stdio, env overrides, process
+/// group, kill-on-drop). Shared by `SubprocessCli::run` and
+/// `LoginAttempt::spawn` so the two spawn paths cannot drift.
+pub(crate) fn build_command(
+    mode: SpawnMode,
+    path: &Path,
+    argv: &[OsString],
+    env: &CliEnv,
+) -> Command {
+    let (program, args) = command_line(mode, path, argv, env);
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // In FlatpakHost mode the env overrides are forwarded as
+    // flatpak-spawn --env flags; the host process keeps the host env.
+    if mode == SpawnMode::Direct {
+        for (key, value) in env_pairs(env) {
+            cmd.env(key, value);
+        }
+    }
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
+    cmd
+}
+
 impl SubprocessCli {
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -178,30 +208,9 @@ impl SubprocessCli {
         &self.env
     }
 
-    fn apply_env(&self, cmd: &mut Command) {
-        for (key, value) in env_pairs(&self.env) {
-            cmd.env(key, value);
-        }
-    }
-
     /// Run one CLI invocation; returns stdout bytes on success.
     async fn run(&self, argv: Vec<OsString>, kind: RunKind) -> Result<Vec<u8>> {
-        let (program, args) = command_line(self.spawn_mode, &self.path, &argv, &self.env);
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // In FlatpakHost mode the env overrides are forwarded as
-        // flatpak-spawn --env flags; the host process keeps the host env.
-        if self.spawn_mode == SpawnMode::Direct {
-            self.apply_env(&mut cmd);
-        }
-        #[cfg(unix)]
-        {
-            cmd.process_group(0);
-        }
-
+        let mut cmd = build_command(self.spawn_mode, &self.path, &argv, &self.env);
         let mut guard = ChildGuard::new(cmd.spawn()?);
         let pid = guard.pid();
         tracing::debug!(pid, "cli child spawned");
@@ -239,11 +248,13 @@ impl SubprocessCli {
         guard.mark_reaped();
 
         if !status.success() {
+            let full = String::from_utf8_lossy(&stderr);
+            let kind = classify(&full);
             let tail = tail_text(&stderr, 4096);
-            tracing::debug!(full_stderr = %String::from_utf8_lossy(&stderr), "cli failed");
+            tracing::debug!(full_stderr = %full, "cli failed");
             return Err(Error::CliFailed {
                 code: status.code(),
-                kind: classify(status.code(), &tail),
+                kind,
                 stderr: tail,
             });
         }
@@ -322,20 +333,32 @@ impl DriveCli for SubprocessCli {
     }
 
     async fn move_nodes(&self, paths: &[RemotePath], target_parent: &RemotePath) -> Result<()> {
-        self.run(argv::move_nodes(paths, target_parent), RunKind::Command)
+        let out = self
+            .run(argv::move_nodes(paths, target_parent), RunKind::Command)
             .await?;
-        Ok(())
+        check_uid_results(&parse::parse_output(&out)?)
     }
 
     async fn trash(&self, paths: &[RemotePath]) -> Result<()> {
-        self.run(argv::trash(paths), RunKind::Command).await?;
-        Ok(())
+        let out = self.run(argv::trash(paths), RunKind::Command).await?;
+        check_uid_results(&parse::parse_output(&out)?)
     }
 
     async fn restore(&self, paths: &[RemotePath]) -> Result<()> {
-        self.run(argv::restore(paths), RunKind::Command).await?;
-        Ok(())
+        let out = self.run(argv::restore(paths), RunKind::Command).await?;
+        check_uid_results(&parse::parse_output(&out)?)
     }
+}
+
+/// Validate the documented per-item `{"uid", "ok"}` result array.
+fn check_uid_results(v: &serde_json::Value) -> Result<()> {
+    let results = parse::uid_results(v)?;
+    if let Some((uid, _)) = results.iter().find(|(_, ok)| !ok) {
+        return Err(Error::Other(format!(
+            "CLI reported failure for node {uid}"
+        )));
+    }
+    Ok(())
 }
 
 /// Owns the child process; kills the whole process group on drop if the
@@ -385,12 +408,17 @@ impl Drop for ChildGuard {
         let Some(child) = self.child.as_mut() else {
             return;
         };
-        // Only signal when the child is verifiably still running; never a
-        // pid that may have been recycled.
-        if let Ok(Some(_)) = child.try_wait() {
-            if let Some(pid) = child.id() {
-                kill_process_group(pid);
-            }
+        kill_group_if_running(child);
+    }
+}
+
+/// Signal a child's process group if it is verifiably still running.
+/// `try_wait` returns `Ok(None)` only while the child is alive; `Ok(Some(_))`
+/// means it was already reaped and its pid may have been recycled.
+pub(crate) fn kill_group_if_running(child: &mut Child) {
+    if let Ok(None) = child.try_wait() {
+        if let Some(pid) = child.id() {
+            kill_process_group(pid);
         }
     }
 }
@@ -421,20 +449,20 @@ async fn read_limited<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Result
     }
 }
 
+/// Last `max` characters of a string, for error messages.
+pub(crate) fn tail_chars(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    match s.char_indices().rev().nth(max - 1) {
+        Some((idx, _)) => s[idx..].to_owned(),
+        None => s.to_owned(),
+    }
+}
+
 /// Last `max` characters of lossy-decoded output, for error messages.
 fn tail_text(bytes: &[u8], max: usize) -> String {
-    let s = String::from_utf8_lossy(bytes);
-    if s.chars().count() <= max {
-        s.into_owned()
-    } else {
-        s.chars()
-            .rev()
-            .take(max)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect()
-    }
+    tail_chars(&String::from_utf8_lossy(bytes), max)
 }
 
 #[cfg(test)]
@@ -447,6 +475,19 @@ mod tests {
         assert_eq!(s, "7890");
         let s2 = tail_text(b"ab", 4);
         assert_eq!(s2, "ab");
+        assert_eq!(tail_chars("héllo", 3), "llo");
+        assert_eq!(tail_chars("abc", 0), "");
+    }
+
+    #[test]
+    fn uid_results_failure_is_an_error() {
+        let ok: serde_json::Value =
+            serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
+        assert!(check_uid_results(&ok).is_ok());
+        let partial: serde_json::Value =
+            serde_json::from_str(r#"[{"uid":"u1","ok":true},{"uid":"u2","ok":false}]"#).unwrap();
+        let err = check_uid_results(&partial).unwrap_err();
+        assert!(err.to_string().contains("u2"), "{err}");
     }
 
     #[test]

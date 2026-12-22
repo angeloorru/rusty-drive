@@ -32,6 +32,18 @@ case "${RD_MOCK_SCENARIO:-ok}" in
     echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
     sleep 0.1
     exit 0 ;;
+  login-flood)
+    head -c 100000 /dev/zero | tr '\0' 'e' >&2
+    echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
+    head -c 100000 /dev/zero | tr '\0' 'o'
+    exit 0 ;;
+  verbose-auth-error)
+    echo 'You need to login first' >&2
+    head -c 200000 /dev/zero | tr '\0' 'x' >&2
+    exit 1 ;;
+  trash-partial)
+    echo '[{"uid":"n1","ok":true},{"uid":"n2","ok":false}]'
+    exit 0 ;;
   # Argv-aware mock for app-level tests: behaves like a real CLI enough
   # for initialize()/login/sync. RD_MOCK_VERSION selects the reported
   # version, RD_MOCK_AUTH=error makes the liveness probe unauthenticated.
@@ -72,7 +84,7 @@ case "${RD_MOCK_SCENARIO:-ok}" in
           upload|download)
             echo '{"transferredItems":1,"transferredBytes":5,"skippedItems":0,"failedItems":0,"failures":[]}'
             exit 0 ;;
-          trash)
+          move|trash|restore)
             echo '[{"uid":"n1","ok":true}]'
             exit 0 ;;
           *)

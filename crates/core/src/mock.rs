@@ -65,6 +65,13 @@ fn mock_err(kind: CliErrorKind) -> Error {
     }
 }
 
+/// Lock without panicking if the mutex was poisoned by an earlier failure.
+fn lock_or_recover<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn root_node() -> RemoteNode {
     RemoteNode {
         uid: ROOT_UID.to_owned(),
@@ -107,21 +114,21 @@ impl InMemoryCli {
     }
 
     pub async fn set_authenticated(&self, value: bool) {
-        self.cfg.lock().unwrap().authenticated = value;
+        lock_or_recover(&self.cfg).authenticated = value;
     }
 
     /// Fail every gated operation with this kind (`None` clears).
     pub async fn fail_all(&self, kind: Option<CliErrorKind>) {
-        self.cfg.lock().unwrap().fail_all = kind;
+        lock_or_recover(&self.cfg).fail_all = kind;
     }
 
     /// Fail the next N gated operations with these kinds (in order).
     pub async fn fail_next(&self, kinds: impl IntoIterator<Item = CliErrorKind>) {
-        self.cfg.lock().unwrap().fail_next.extend(kinds);
+        lock_or_recover(&self.cfg).fail_next.extend(kinds);
     }
 
     pub async fn set_latency(&self, latency: Option<Duration>) {
-        self.cfg.lock().unwrap().latency = latency;
+        lock_or_recover(&self.cfg).latency = latency;
     }
 
     /// Seed a node into the tree (children link via `parent_uid`; `None`
@@ -168,7 +175,7 @@ impl InMemoryCli {
     /// Failure injection + auth gate + latency, applied to every gated op.
     async fn apply_gate(&self) -> Result<()> {
         let (fail, latency) = {
-            let mut cfg = self.cfg.lock().unwrap();
+            let mut cfg = lock_or_recover(&self.cfg);
             let fail = cfg.fail_all.or_else(|| {
                 if cfg.fail_next.is_empty() {
                     None
@@ -184,14 +191,14 @@ impl InMemoryCli {
         if let Some(kind) = fail {
             return Err(mock_err(kind));
         }
-        if !self.cfg.lock().unwrap().authenticated {
+        if !lock_or_recover(&self.cfg).authenticated {
             return Err(mock_err(CliErrorKind::NotAuthenticated));
         }
         Ok(())
     }
 
     fn next_mtime(&self) -> (String, u64) {
-        let cfg = &mut *self.cfg.lock().unwrap();
+        let cfg = &mut *lock_or_recover(&self.cfg);
         let now = cfg.clock_ms;
         cfg.clock_ms += 1;
         (now.to_string(), now)
@@ -294,8 +301,7 @@ impl InMemoryCli {
                     });
                     return Ok(());
                 }
-                (Some(_), UploadFolderStrategy::Merge) => {
-                    let uid = self.resolve_by_name(parent_uid, &name).await.unwrap();
+                (Some(uid), UploadFolderStrategy::Merge) => {
                     let mut entries = tokio::fs::read_dir(local).await?;
                     let mut sub: Vec<PathBuf> = Vec::new();
                     while let Some(e) = entries.next_entry().await? {
@@ -308,10 +314,11 @@ impl InMemoryCli {
                 }
                 (Some(uid), UploadFolderStrategy::Replace) => {
                     let mut fs = self.fs.lock().await;
-                    let uid = fs.nodes.remove(&uid).unwrap().uid;
+                    fs.nodes.remove(&uid);
                     fs.children.remove(&uid);
-                    let children = fs.children.get_mut(parent_uid).unwrap();
-                    children.retain(|c| c != &uid);
+                    if let Some(children) = fs.children.get_mut(parent_uid) {
+                        children.retain(|c| c != &uid);
+                    }
                     drop(fs);
                 }
                 (Some(_), UploadFolderStrategy::Rename) => {
@@ -350,9 +357,10 @@ impl InMemoryCli {
                 (Some(uid), UploadFileStrategy::CreateNewRevision) => {
                     let mut fs = self.fs.lock().await;
                     fs.content.insert(uid.clone(), bytes);
-                    let node = fs.nodes.get_mut(&uid).unwrap();
-                    node.size = Some(size);
-                    node.modification_time = Some(self.next_mtime().0);
+                    if let Some(node) = fs.nodes.get_mut(&uid) {
+                        node.size = Some(size);
+                        node.modification_time = Some(self.next_mtime().0);
+                    }
                     counters.0 += 1;
                     counters.1 += size;
                     return Ok(());
@@ -360,10 +368,9 @@ impl InMemoryCli {
                 (Some(uid), UploadFileStrategy::Replace) => {
                     let mut fs = self.fs.lock().await;
                     fs.nodes.remove(&uid);
-                    fs.children
-                        .get_mut(parent_uid)
-                        .unwrap()
-                        .retain(|c| c != &uid);
+                    if let Some(children) = fs.children.get_mut(parent_uid) {
+                        children.retain(|c| c != &uid);
+                    }
                     drop(fs);
                 }
                 (Some(_), UploadFileStrategy::Rename) => {
@@ -389,7 +396,9 @@ impl InMemoryCli {
                         },
                     );
                     fs.content.insert(uid.clone(), bytes);
-                    fs.children.get_mut(parent_uid).unwrap().push(uid);
+                    if let Some(children) = fs.children.get_mut(parent_uid) {
+                        children.push(uid);
+                    }
                     counters.0 += 1;
                     counters.1 += size;
                     return Ok(());
@@ -416,7 +425,9 @@ impl InMemoryCli {
                 },
             );
             fs.content.insert(uid.clone(), bytes);
-            fs.children.get_mut(parent_uid).unwrap().push(uid);
+            if let Some(children) = fs.children.get_mut(parent_uid) {
+                children.push(uid);
+            }
             counters.0 += 1;
             counters.1 += size;
             Ok(())
@@ -456,7 +467,9 @@ impl InMemoryCli {
             },
         );
         fs.children.insert(uid.clone(), Vec::new());
-        fs.children.get_mut(parent_uid).unwrap().push(uid.clone());
+        if let Some(children) = fs.children.get_mut(parent_uid) {
+            children.push(uid.clone());
+        }
         drop(fs);
 
         let mut entries = tokio::fs::read_dir(local).await?;
@@ -468,14 +481,6 @@ impl InMemoryCli {
             Box::pin(self.upload_path(&p, &uid, _opts, summary, counters)).await?;
         }
         Ok(())
-    }
-
-    async fn resolve_by_name(&self, parent_uid: &str, name: &str) -> Option<String> {
-        let fs = self.fs.lock().await;
-        fs.children
-            .get(parent_uid)?
-            .iter()
-            .find_map(|c| (fs.nodes.get(c)?.name.as_deref() == Some(name)).then(|| c.clone()))
     }
 
     async fn download_uid(
@@ -574,16 +579,16 @@ impl DriveCli for InMemoryCli {
     }
 
     async fn login(&self) -> Result<LoginAttempt> {
-        let latency = self.cfg.lock().unwrap().latency;
+        let latency = lock_or_recover(&self.cfg).latency;
         if let Some(d) = latency {
             tokio::time::sleep(d).await;
         }
-        self.cfg.lock().unwrap().authenticated = true;
+        lock_or_recover(&self.cfg).authenticated = true;
         Ok(LoginAttempt::fake())
     }
 
     async fn logout(&self) -> Result<()> {
-        self.cfg.lock().unwrap().authenticated = false;
+        lock_or_recover(&self.cfg).authenticated = false;
         Ok(())
     }
 
@@ -662,7 +667,9 @@ impl DriveCli for InMemoryCli {
         };
         fs.nodes.insert(uid.clone(), node.clone());
         fs.children.insert(uid.clone(), Vec::new());
-        fs.children.get_mut(&parent_uid).unwrap().push(uid);
+        if let Some(children) = fs.children.get_mut(&parent_uid) {
+            children.push(uid);
+        }
         Ok(node)
     }
 
@@ -732,8 +739,9 @@ impl DriveCli for InMemoryCli {
         // Renaming preserves content: the fingerprint (size + mtime) must
         // stay identical or remote-move detection would misread it as an
         // edit plus a deletion.
-        let node = fs.nodes.get_mut(&uid).unwrap();
-        node.name = Some(new_name.to_owned());
+        if let Some(node) = fs.nodes.get_mut(&uid) {
+            node.name = Some(new_name.to_owned());
+        }
         Ok(())
     }
 
@@ -746,17 +754,16 @@ impl DriveCli for InMemoryCli {
                 return Err(Error::Other("cannot move root".into()));
             }
             let mut fs = self.fs.lock().await;
-            let old_parent = fs
-                .nodes
-                .get(&uid)
-                .unwrap()
-                .parent_uid
-                .clone()
-                .unwrap_or_default();
+            let Some(node) = fs.nodes.get(&uid) else {
+                return Err(mock_err(CliErrorKind::NotFound));
+            };
+            let old_parent = node.parent_uid.clone().unwrap_or_default();
             if let Some(children) = fs.children.get_mut(&old_parent) {
                 children.retain(|c| c != &uid);
             }
-            fs.nodes.get_mut(&uid).unwrap().parent_uid = Some(target_uid.clone());
+            if let Some(node) = fs.nodes.get_mut(&uid) {
+                node.parent_uid = Some(target_uid.clone());
+            }
             fs.children.entry(target_uid.clone()).or_default().push(uid);
         }
         Ok(())
@@ -800,7 +807,9 @@ impl DriveCli for InMemoryCli {
                 .map(|(uid, _)| uid.clone())
                 .ok_or_else(|| mock_err(CliErrorKind::NotFound))?;
             let parent = fs.original_parent.remove(&uid).unwrap_or_default();
-            fs.nodes.get_mut(&uid).unwrap().trash_time = None;
+            if let Some(node) = fs.nodes.get_mut(&uid) {
+                node.trash_time = None;
+            }
             fs.children.entry(parent).or_default().push(uid);
         }
         Ok(())
