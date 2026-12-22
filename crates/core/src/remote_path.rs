@@ -22,14 +22,19 @@ impl RemotePath {
     }
 
     /// Parse and normalize a raw path (user input or CLI output).
-    /// Accepts exactly one trailing slash; "/" is the section root, stored
-    /// as the empty string internally.
+    /// Accepts exactly one trailing unescaped slash; "/" is the section
+    /// root, stored as the empty string internally.
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         if s.is_empty() {
             return Err(Error::InvalidPath("path is empty".into()));
         }
-        let s = s.strip_suffix('/').unwrap_or(s);
+        // Strip a trailing slash only when it is a path delimiter, not an
+        // escaped `\/` that is part of the final node name.
+        let s = match s.strip_suffix('/') {
+            Some(stripped) if !slash_is_escaped(s.as_bytes(), s.len() - 1) => stripped,
+            _ => s,
+        };
         if s.is_empty() {
             // Original input was "/": the top-level sections root.
             return Ok(Self(String::new()));
@@ -151,6 +156,18 @@ impl std::fmt::Display for RemotePath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// True when the `/` at byte index `idx` is preceded by an odd number of
+/// backslashes, so it is escaped and not a delimiter.
+fn slash_is_escaped(bytes: &[u8], idx: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut i = idx;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
 }
 
 /// Escape `/` and `\` in a single node name.

@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::Sender;
 use notify::Watcher;
 use rusty_drive_core::{RemotePath, SubprocessCli};
 use tokio::sync::mpsc;
@@ -17,10 +16,25 @@ use rusty_drive_sync::state::StateDb;
 use super::Internal;
 use crate::uistate::{SyncPhase, SyncStatus};
 
+/// Recovery/refresh request routed to the sync loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Hint {
+    /// Watcher event or manual "Sync now": run a pass now.
+    Sync,
+    /// Reset the baseline so the next pass re-downloads from the cloud.
+    RestoreFromCloud,
+    /// Explicit user confirmation that the local deletion was intended.
+    ConfirmLocalDeletion,
+}
+
 /// Status update from the sync loop.
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct SyncUpdate {
+    /// Generation of the sync loop that produced this update; stale
+    /// updates from a previous loop are dropped by the service.
+    pub generation: u64,
     pub status: SyncStatus,
     pub phase: Option<SyncPhase>,
     pub detail: Option<String>,
@@ -28,21 +42,44 @@ pub struct SyncUpdate {
     /// may show the synchronized icon even while the tooltip still
     /// reports what was just applied.
     pub settled: bool,
+    /// The local folder scanned empty while the baseline was non-empty.
+    pub emptied: bool,
+    /// The pass failed because the CLI binary could not be launched.
+    pub cli_missing: bool,
 }
 
 impl SyncUpdate {
     #[doc(hidden)]
     pub fn new(status: SyncStatus, detail: impl Into<String>, settled: bool) -> Self {
         Self {
+            generation: 0,
             status,
             phase: None,
             detail: Some(detail.into()),
             settled,
+            emptied: false,
+            cli_missing: false,
         }
     }
 
     pub(super) fn with_phase(mut self, phase: SyncPhase) -> Self {
         self.phase = Some(phase);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_gen(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    pub(super) fn with_emptied(mut self, emptied: bool) -> Self {
+        self.emptied = emptied;
+        self
+    }
+
+    pub(super) fn with_cli_missing(mut self, cli_missing: bool) -> Self {
+        self.cli_missing = cli_missing;
         self
     }
 }
@@ -74,6 +111,33 @@ pub fn next_idle_interval(current: Duration) -> Duration {
     (current * 2).min(IDLE_MAX_INTERVAL)
 }
 
+/// Short, friendly sentence for a sync failure shown in the UI; the full
+/// error is logged instead of shown.
+#[doc(hidden)]
+pub fn user_facing_error(e: &rusty_drive_sync::Error) -> String {
+    use rusty_drive_core::{CliErrorKind, Error as CoreError};
+    use rusty_drive_sync::Error as SyncError;
+    match e {
+        SyncError::LocalRootMissing => "Local folder is missing. Recreate it to resume.".into(),
+        SyncError::Conflict(_) => "Conflicting changes detected; resolve them and retry.".into(),
+        SyncError::Io(_) => "Cannot access files on this computer.".into(),
+        SyncError::Core(CoreError::Launch(_)) => {
+            "The command-line client could not be started.".into()
+        }
+        SyncError::Core(CoreError::Timeout) => "Offline, will retry automatically".into(),
+        SyncError::Core(CoreError::CliFailed { kind, .. }) => match kind {
+            CliErrorKind::Offline => "Offline, will retry automatically".into(),
+            CliErrorKind::NotAuthenticated => "Sign-in expired; sign in again.".into(),
+            CliErrorKind::Throttled => "The service is busy; retrying automatically.".into(),
+            CliErrorKind::Quota => "Storage quota exceeded.".into(),
+            CliErrorKind::NotFound => "An item could not be found; retrying automatically.".into(),
+            CliErrorKind::Keyring => "System keyring unavailable.".into(),
+            CliErrorKind::Generic => "Sync error, retrying automatically".into(),
+        },
+        _ => "Sync error, retrying automatically".into(),
+    }
+}
+
 /// Status update sent when a pass starts because of a local change
 /// (watcher hint or manual "Sync now"): shows the synchronizing icon
 /// immediately. Timer-driven poll scans do not send a start update so
@@ -91,19 +155,20 @@ pub fn pass_start_update(hint_wake: bool) -> SyncUpdate {
 
 /// Next polling delay + status update for one finished pass. Offline-class
 /// failures (engine `Outcome::Offline`, or an offline error from the apply
-/// phase) report status "offline" instead of "error".
+/// phase) report status "offline" instead of "error". `None` means the
+/// loop must stop polling until a hint arrives (local folder missing).
 #[doc(hidden)]
 pub fn pass_outcome(
     result: rusty_drive_sync::Result<Outcome>,
     idle_delay: Duration,
-) -> (Duration, SyncUpdate) {
+) -> (Option<Duration>, SyncUpdate) {
     match result {
         // The scan finished partially: cannot claim up to date, warn and
         // retry soon.
         Ok(Outcome::Idle {
             incomplete: true, ..
         }) => (
-            ACTIVE_INTERVAL,
+            Some(ACTIVE_INTERVAL),
             SyncUpdate::new(
                 SyncStatus::Warning,
                 "Last remote scan incomplete, retrying",
@@ -117,11 +182,11 @@ pub fn pass_outcome(
             confirm_soon,
             incomplete: false,
         }) => (
-            if confirm_soon {
+            Some(if confirm_soon {
                 SETTLE_INTERVAL
             } else {
                 idle_delay
-            },
+            }),
             SyncUpdate::new(SyncStatus::Running, crate::uistate::UP_TO_DATE_DETAIL, true),
         ),
         // A batch of remote-only ops (uploads, remote trashes) that
@@ -133,7 +198,7 @@ pub fn pass_outcome(
             settled: true,
             local_writes: false,
         }) => (
-            IDLE_INTERVAL,
+            Some(IDLE_INTERVAL),
             SyncUpdate::new(
                 SyncStatus::Running,
                 format!("Applied {ops} operations"),
@@ -145,7 +210,7 @@ pub fn pass_outcome(
             settled: _,
             local_writes: _,
         }) => (
-            SETTLE_INTERVAL,
+            Some(SETTLE_INTERVAL),
             SyncUpdate::new(
                 SyncStatus::Running,
                 format!("Applied {ops} operations"),
@@ -154,21 +219,146 @@ pub fn pass_outcome(
             .with_phase(SyncPhase::Settle),
         ),
         Ok(Outcome::Offline) => (
-            OFFLINE_INTERVAL,
+            Some(OFFLINE_INTERVAL),
             SyncUpdate::new(
                 SyncStatus::Offline,
                 "Offline, will retry automatically",
                 false,
             ),
         ),
-        Err(e) if e.is_offline() => (
-            OFFLINE_INTERVAL,
-            SyncUpdate::new(SyncStatus::Offline, e.to_string(), false),
+        // The local folder scanned empty with a non-empty baseline: never
+        // mirror this as a mass remote deletion. Pause and ask the user
+        // (restore from cloud or confirm); keep a gentle harmless retry so
+        // the state stays consistent.
+        Ok(Outcome::LocalEmptied) => (
+            Some(ACTIVE_INTERVAL),
+            SyncUpdate::new(
+                SyncStatus::Paused,
+                "Local folder is empty: restore from cloud or confirm deletion",
+                false,
+            )
+            .with_emptied(true),
         ),
-        Err(e) => (
-            ACTIVE_INTERVAL,
-            SyncUpdate::new(SyncStatus::Error, e.to_string(), false),
-        ),
+        Err(e) if e.is_offline() => {
+            info!(error = %e, "sync: offline");
+            (
+                Some(OFFLINE_INTERVAL),
+                SyncUpdate::new(
+                    SyncStatus::Offline,
+                    "Offline, will retry automatically",
+                    false,
+                ),
+            )
+        }
+        Err(e) if matches!(&e, rusty_drive_sync::Error::LocalRootMissing) => {
+            info!("sync: local folder missing; pausing until it is recreated");
+            (
+                None,
+                SyncUpdate::new(
+                    SyncStatus::Paused,
+                    "Local folder is missing. Recreate it to resume.",
+                    false,
+                ),
+            )
+        }
+        Err(e) => {
+            let cli_missing = matches!(
+                &e,
+                rusty_drive_sync::Error::Core(rusty_drive_core::Error::Launch(_))
+            );
+            warn!(error = %e, "sync pass failed");
+            (
+                Some(ACTIVE_INTERVAL),
+                SyncUpdate::new(SyncStatus::Error, user_facing_error(&e), false)
+                    .with_cli_missing(cli_missing),
+            )
+        }
+    }
+}
+
+fn send_update(updates: &mpsc::UnboundedSender<Internal>, generation: u64, update: SyncUpdate) {
+    let _ = updates.send(Internal::Sync(update.with_gen(generation)));
+}
+
+/// Apply a hint's side effect on the engine before the next pass.
+fn apply_hint(engine: &mut Engine<Arc<SubprocessCli>>, hint: Hint) {
+    match hint {
+        Hint::Sync => {}
+        Hint::RestoreFromCloud => {
+            debug!("sync: restoring from cloud (resetting baseline)");
+            if let Err(e) = engine.db.clear() {
+                warn!(error = %e, "sync: cannot clear baseline for restore");
+            }
+        }
+        Hint::ConfirmLocalDeletion => {
+            debug!("sync: local deletion confirmed by user");
+            engine.allow_local_emptied_deletions();
+        }
+    }
+}
+
+/// Sleep for `delay`, or forever when `None` (paused loop waiting for a
+/// hint).
+async fn sleep_opt(delay: Option<Duration>) {
+    match delay {
+        Some(d) => tokio::time::sleep(d).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Which path the watcher currently covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchMode {
+    None,
+    Root,
+    Parent,
+}
+
+/// Watch the root recursively when it exists; otherwise watch its parent
+/// non-recursively so recreating the folder wakes a paused loop.
+fn arm_watch(
+    watcher: &mut notify::RecommendedWatcher,
+    root: &std::path::Path,
+    mode: &mut WatchMode,
+) {
+    let want = if root.exists() {
+        WatchMode::Root
+    } else {
+        WatchMode::Parent
+    };
+    if *mode == want || want == WatchMode::None {
+        return;
+    }
+    let parent = root.parent();
+    match want {
+        WatchMode::Root => match watcher.watch(root, notify::RecursiveMode::Recursive) {
+            Ok(()) => {
+                if *mode == WatchMode::Parent {
+                    if let Some(parent) = parent {
+                        let _ = watcher.unwatch(parent);
+                    }
+                }
+                *mode = WatchMode::Root;
+            }
+            Err(e) => warn!(error = %e, path = %root.display(), "cannot watch local folder"),
+        },
+        WatchMode::Parent => {
+            let Some(parent) = parent else { return };
+            match watcher.watch(parent, notify::RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    if *mode == WatchMode::Root {
+                        let _ = watcher.unwatch(root);
+                    }
+                    *mode = WatchMode::Parent;
+                }
+                Err(e) => warn!(
+                    error = %e,
+                    path = %parent.display(),
+                    "cannot watch local folder parent"
+                ),
+            }
+        }
+        WatchMode::None => {}
     }
 }
 
@@ -176,13 +366,15 @@ pub fn pass_outcome(
 /// hints (local file events), and on manual "Sync now" requests. One pass
 /// at a time; failures are reported and retried on the next tick.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_loop(
     cli: Arc<SubprocessCli>,
     local_root: PathBuf,
     remote_root: RemotePath,
-    updates: Sender<Internal>,
-    watch_hint_tx: mpsc::UnboundedSender<()>,
-    mut hints: mpsc::UnboundedReceiver<()>,
+    updates: mpsc::UnboundedSender<Internal>,
+    generation: u64,
+    watch_hint_tx: mpsc::UnboundedSender<Hint>,
+    mut hints: mpsc::UnboundedReceiver<Hint>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let policy = ConflictPolicy::KeepBoth;
@@ -190,11 +382,15 @@ pub async fn sync_loop(
     // legacy baseline from inside the sync root once.
     let pdir = crate::xdg::pair_dir(&local_root.display().to_string(), remote_root.as_str());
     if let Err(e) = std::fs::create_dir_all(&pdir) {
-        let _ = updates.send(Internal::Sync(SyncUpdate::new(
-            SyncStatus::Error,
-            format!("Cannot create state directory: {e}"),
-            false,
-        )));
+        send_update(
+            &updates,
+            generation,
+            SyncUpdate::new(
+                SyncStatus::Error,
+                format!("Cannot create state directory: {e}"),
+                false,
+            ),
+        );
         return;
     }
     let new_db = pdir.join("state.db");
@@ -213,11 +409,15 @@ pub async fn sync_loop(
     let db = match StateDb::open(&new_db) {
         Ok(db) => db,
         Err(e) => {
-            let _ = updates.send(Internal::Sync(SyncUpdate::new(
-                SyncStatus::Error,
-                format!("Cannot open state database: {e}"),
-                false,
-            )));
+            send_update(
+                &updates,
+                generation,
+                SyncUpdate::new(
+                    SyncStatus::Error,
+                    format!("Cannot open state database: {e}"),
+                    false,
+                ),
+            );
             return;
         }
     };
@@ -241,23 +441,26 @@ pub async fn sync_loop(
     let updates2 = updates.clone();
     let _progress_task = std::thread::spawn(move || {
         while let Ok(n) = prog_rx.recv() {
-            let _ = updates2.send(Internal::Sync(
+            send_update(
+                &updates2,
+                generation,
                 SyncUpdate::new(
                     SyncStatus::Syncing,
                     format!("Applying… {n} operations so far"),
                     false,
                 )
                 .with_phase(SyncPhase::Apply),
-            ));
+            );
         }
     });
 
-    // Local watcher: any relevant filesystem event in the sync root is a
-    // hint for a pass. Events are filtered (read-side access from own
-    // scans must not re-trigger passes) and debounced: a burst of events
-    // (e.g. copying a folder) yields one hint ~1 s after the last event.
-    // Hints share the manual-hint channel, and the thread exits when the
-    // sync loop drops its receiver.
+    // Local watcher: any relevant filesystem event in the sync root (or in
+    // its parent while the root is missing) is a hint for a pass. Events
+    // are filtered (read-side access from own scans must not re-trigger
+    // passes) and debounced: a burst of events (e.g. copying a folder)
+    // yields one hint ~1 s after the last event. Hints share the
+    // manual-hint channel, and the thread exits when the sync loop drops
+    // its receiver.
     let watch_path = local_root.clone();
     let watch_hints = watch_hint_tx;
     let _watcher = std::thread::spawn(move || {
@@ -276,9 +479,8 @@ pub async fn sync_loop(
                     return;
                 }
             };
-        if let Err(e) = watcher.watch(&watch_path, notify::RecursiveMode::Recursive) {
-            warn!(error = %e, "cannot watch local folder");
-        }
+        let mut mode = WatchMode::None;
+        arm_watch(&mut watcher, &watch_path, &mut mode);
         let mut debouncer = crate::watch::Debouncer::new(crate::watch::QUIET_PERIOD);
         loop {
             match debouncer.wait(&ev_rx) {
@@ -286,9 +488,13 @@ pub async fn sync_loop(
                     if watch_hints.is_closed() {
                         break;
                     }
+                    // Re-check the root: a parent watch event (or the
+                    // periodic timeout) means the folder may now exist.
+                    arm_watch(&mut watcher, &watch_path, &mut mode);
                 }
                 crate::watch::Wake::Emit => {
-                    if watch_hints.send(()).is_err() {
+                    arm_watch(&mut watcher, &watch_path, &mut mode);
+                    if watch_hints.send(Hint::Sync).is_err() {
                         break;
                     }
                 }
@@ -302,19 +508,26 @@ pub async fn sync_loop(
     // (more work is likely); clean idle passes back off from 10 s,
     // doubling up to 5 minutes. Watcher hints (debounced) and manual
     // "Sync now" reset the idle backoff and trigger instant passes;
-    // offline failures retry on their own cadence.
-    let mut next_delay = ACTIVE_INTERVAL;
+    // offline failures retry on their own cadence; a missing local folder
+    // stops polling altogether until a hint arrives.
+    let mut next_delay: Option<Duration> = Some(ACTIVE_INTERVAL);
     let mut idle_delay = IDLE_INTERVAL;
-    // Set by whichever select arm fires (the shutdown arm continues).
-    let mut hint_wake;
 
     loop {
+        // Set by whichever select arm fires (the shutdown arm continues).
+        let mut hint_wake;
         tokio::select! {
-            _ = tokio::time::sleep(next_delay) => {
+            _ = sleep_opt(next_delay) => {
                 hint_wake = false;
             }
-            _ = hints.recv() => {
-                hint_wake = true;
+            hint = hints.recv() => {
+                match hint {
+                    Some(hint) => {
+                        apply_hint(&mut engine, hint);
+                        hint_wake = true;
+                    }
+                    None => break,
+                }
             }
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
@@ -326,7 +539,10 @@ pub async fn sync_loop(
         // Coalesce hints queued while the last pass ran (manual clicks, or
         // a debounced watcher hint for the engine's own writes): whatever
         // caused them is already on disk before the scan below starts.
-        while hints.try_recv().is_ok() {}
+        while let Ok(hint) = hints.try_recv() {
+            apply_hint(&mut engine, hint);
+            hint_wake = true;
+        }
         if hint_wake {
             idle_delay = IDLE_INTERVAL;
         }
@@ -334,7 +550,7 @@ pub async fn sync_loop(
         // Only hint-driven passes announce their start: a timer poll is
         // invisible until it actually applies something.
         if hint_wake {
-            let _ = updates.send(Internal::Sync(pass_start_update(true)));
+            send_update(&updates, generation, pass_start_update(true));
         }
         let pass_start = std::time::Instant::now();
         let result = tokio::select! {
@@ -350,13 +566,6 @@ pub async fn sync_loop(
             secs = pass_start.elapsed().as_secs_f64(),
             "sync: pass duration"
         );
-        if let Err(e) = &result {
-            if e.is_offline() {
-                info!(error = %e, "sync: offline");
-            } else {
-                warn!(error = %e, "sync pass failed");
-            }
-        }
         let clean_idle = matches!(
             &result,
             Ok(Outcome::Idle {
@@ -373,7 +582,7 @@ pub async fn sync_loop(
             idle_delay = IDLE_INTERVAL;
         }
         next_delay = delay;
-        let _ = updates.send(Internal::Sync(update));
+        send_update(&updates, generation, update);
     }
     debug!("sync loop ended");
 }

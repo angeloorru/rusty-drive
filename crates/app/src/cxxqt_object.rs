@@ -11,6 +11,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use cxx_qt::CxxQtType;
 use cxx_qt::Threading;
@@ -18,6 +19,10 @@ use cxx_qt::Threading;
 use crate::service::{self, Command, ServiceHandle};
 use crate::tray::{self, TrayEvent, TrayHandle};
 use crate::uistate::{TrayStatus, UiState};
+
+/// How long the controller waits for the service's ShutdownComplete
+/// event before quitting anyway (the actor might be stuck or dead).
+const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -38,6 +43,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, state_json, cxx_name = "stateJson")]
         #[qproperty(bool, start_minimized, cxx_name = "startMinimized")]
+        #[qproperty(bool, tray_available, cxx_name = "trayAvailable")]
         type AppController = super::AppControllerRust;
     }
 
@@ -58,6 +64,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn logout(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "signOut"]
+        fn sign_out(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "setCliPath"]
@@ -84,6 +94,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "syncNow"]
         fn sync_now(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "restoreFromCloud"]
+        fn restore_from_cloud(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "confirmLocalDeletion"]
+        fn confirm_local_deletion(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "openLocalFolder"]
@@ -124,6 +142,8 @@ pub struct AppControllerRust {
     /// Parsed copy of the latest state (for `open_login_url`).
     state: UiState,
     tray: Option<TrayHandle>,
+    /// True when the tray service is available; updated after spawning it.
+    tray_available: bool,
     /// Last tray status (None before the first update) to detect
     /// transitions; names mirror the upstream Windows app's AppIconStatus
     /// enum so the official notification icons line up.
@@ -137,6 +157,9 @@ pub struct AppControllerRust {
     dark: Arc<AtomicBool>,
     /// Start with the window hidden (autostart launches with --minimized).
     start_minimized: bool,
+    /// Deadline for the graceful quit handshake; if the service has not
+    /// confirmed shutdown by then (or died), the controller quits anyway.
+    quit_deadline: Option<Instant>,
 }
 
 impl Default for AppControllerRust {
@@ -146,18 +169,33 @@ impl Default for AppControllerRust {
             state_json: cxx_qt_lib::QString::from(&UiState::default().to_json()),
             state: UiState::default(),
             tray: None,
+            tray_available: false,
             tray_status: None,
             tray_tooltip: String::new(),
             tray_dark: false,
             dark: Arc::new(AtomicBool::new(false)),
             start_minimized: std::env::var_os("RD_START_MINIMIZED").is_some(),
+            quit_deadline: None,
         }
     }
 }
 
+/// Local sync root from the latest UI state (shared by the tray menu
+/// action and the "Open folder" button).
+fn local_root_of(state: &UiState) -> Option<String> {
+    state.sync.as_ref().and_then(|s| s.local_root.clone())
+}
+
 impl qobject::AppController {
     pub fn initialize(mut self: Pin<&mut Self>) {
-        self.ensure_tray();
+        self.as_mut().ensure_tray();
+        let available = self
+            .as_ref()
+            .rust()
+            .tray
+            .as_ref()
+            .is_some_and(|t| t.available);
+        self.as_mut().set_tray_available(available);
         let qt_thread = self.qt_thread();
         self.as_mut().rust_mut().service.set_wake(move || {
             let _ = qt_thread.queue(|obj| {
@@ -165,9 +203,15 @@ impl qobject::AppController {
             });
         });
         self.as_mut().rust_mut().service.send(Command::Initialize);
+        if !available {
+            // Without a tray there is no way to restore a hidden window:
+            // make sure it is shown.
+            self.as_mut().show_window_requested();
+        }
     }
 
-    /// Create the tray indicator once (Qt main thread).
+    /// Create the tray indicator once (Qt main thread). The tray's DBus
+    /// service runs on its own thread; the handle only queues updates.
     fn ensure_tray(self: &mut Pin<&mut Self>) {
         if self.as_ref().rust().tray.is_some() {
             return;
@@ -196,7 +240,7 @@ impl qobject::AppController {
 
         // Apply (mutable pass). Refresh the dark-scheme cache off the UI
         // thread only when the status transitions into offline; skip the
-        // synchronous DBus update when nothing visible changed.
+        // update when nothing visible changed.
         let (status_changed, dark) = {
             let mut pin = self.as_mut();
             let mut this = pin.as_mut().rust_mut();
@@ -220,17 +264,10 @@ impl qobject::AppController {
             this.tray_dark = dark;
             (status_changed, dark)
         };
-        // The DBus update is synchronous on the Qt thread; keep an eye on
-        // its cost (it gates the pollEvents drain).
-        let t0 = std::time::Instant::now();
+        // The handle only queues the update to the tray's background
+        // thread, so the Qt thread never waits on DBus here.
         tray.update(status_changed.then_some(status), tooltip, dark);
-        let elapsed = t0.elapsed();
-        if elapsed > std::time::Duration::from_millis(10) {
-            tracing::warn!(ms = elapsed.as_millis() as u64, "tray: slow DBus update");
-        } else {
-            tracing::debug!(ms = elapsed.as_millis() as u64, "tray: update");
-        }
-        if status_changed && status == TrayStatus::Error {
+        if status_changed && matches!(status, TrayStatus::Error | TrayStatus::Paused) {
             if let Some(detail) = state.sync.as_ref().and_then(|s| s.last_result.as_deref()) {
                 tray.notify_error(detail);
             }
@@ -247,19 +284,12 @@ impl qobject::AppController {
                     self.as_mut().rust_mut().service.send(Command::SyncNow);
                 }
                 TrayEvent::OpenFolder => {
-                    if let Some(root) = self
-                        .as_ref()
-                        .rust()
-                        .state
-                        .sync
-                        .as_ref()
-                        .and_then(|s| s.local_root.clone())
-                    {
+                    if let Some(root) = local_root_of(&self.as_ref().rust().state) {
                         crate::opener::open_path(std::path::Path::new(&root));
                     }
                 }
                 TrayEvent::Quit => {
-                    self.as_mut().quit_requested();
+                    self.as_mut().request_quit();
                 }
             }
         }
@@ -274,6 +304,10 @@ impl qobject::AppController {
     }
 
     pub fn logout(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::Logout);
+    }
+
+    pub fn sign_out(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::Logout);
     }
 
@@ -300,9 +334,15 @@ impl qobject::AppController {
     pub fn poll_events(mut self: Pin<&mut Self>) {
         let events = self.as_ref().rust().service.drain();
         let mut new_state = None;
+        let mut shutdown_complete = false;
         for event in events {
-            let service::Event::StateChanged(s) = event;
-            new_state = Some(s);
+            match event {
+                service::Event::StateChanged(s) => new_state = Some(s),
+                service::Event::ShutdownComplete => shutdown_complete = true,
+            }
+        }
+        if shutdown_complete {
+            self.as_mut().finish_quit_now();
         }
         if let Some(state) = new_state {
             if self.as_ref().rust().state != state {
@@ -326,6 +366,20 @@ impl qobject::AppController {
             }
         }
         self.drain_tray_events();
+        // Quit fallback: never hang if the service died or ignored the
+        // shutdown request.
+        let quit_overdue = {
+            let due = self.as_ref().rust().quit_deadline;
+            match due {
+                Some(deadline) => {
+                    Instant::now() >= deadline || self.as_ref().rust().service.disconnected()
+                }
+                None => false,
+            }
+        };
+        if quit_overdue {
+            self.as_mut().finish_quit_now();
+        }
     }
 
     pub fn set_pair(
@@ -343,8 +397,44 @@ impl qobject::AppController {
         self.as_mut().rust_mut().service.send(Command::SyncNow);
     }
 
+    pub fn restore_from_cloud(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::RestoreFromCloud);
+    }
+
+    pub fn confirm_local_deletion(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::ConfirmLocalDeletion);
+    }
+
     pub fn request_quit(mut self: Pin<&mut Self>) {
-        self.as_mut().quit_requested();
+        // No-op if a graceful quit is already in flight.
+        if self.as_ref().rust().quit_deadline.is_some() {
+            return;
+        }
+        let immediate;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.quit_deadline = Some(Instant::now() + QUIT_TIMEOUT);
+            rust.service.send(Command::Shutdown);
+            immediate = rust.service.disconnected();
+        }
+        if immediate {
+            self.as_mut().finish_quit_now();
+        }
+    }
+
+    /// Emit `quitRequested` once the graceful quit handshake finished (or
+    /// timed out / the service died).
+    fn finish_quit_now(mut self: Pin<&mut Self>) {
+        let pending = self.as_mut().rust_mut().quit_deadline.take().is_some();
+        if pending {
+            self.as_mut().quit_requested();
+        }
     }
 
     pub fn set_autostart(mut self: Pin<&mut Self>, enabled: bool) {
@@ -355,15 +445,8 @@ impl qobject::AppController {
     }
 
     pub fn open_local_folder(self: Pin<&mut Self>) {
-        if let Some(root) = &self
-            .as_ref()
-            .rust()
-            .state
-            .sync
-            .as_ref()
-            .and_then(|s| s.local_root.clone())
-        {
-            crate::opener::open_path(std::path::Path::new(root));
+        if let Some(root) = local_root_of(&self.as_ref().rust().state) {
+            crate::opener::open_path(std::path::Path::new(&root));
         }
     }
 

@@ -17,6 +17,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         cli_tested: Some("0.9.0".into()),
         cli_freshness: Some(rusty_drive::version::CliFreshness::Outdated),
         sync: None,
+        pair_busy: false,
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
@@ -26,6 +27,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         json.contains("\"cli_freshness\":\"outdated\""),
         "json: {json}"
     );
+    assert!(json.contains("\"pair_busy\":false"), "json: {json}");
     let parsed: UiState = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.screen, Screen::Login);
     assert_eq!(parsed.error.as_deref(), Some("boom"));
@@ -148,9 +150,40 @@ fn tray_status_maps_sync_state() {
         Some(TrayStatus::Error)
     );
     assert_eq!(
+        tray_status(&state_with(
+            SyncStatus::Paused,
+            None,
+            Some("Local folder is missing. Recreate it to resume.")
+        )),
+        Some(TrayStatus::Paused)
+    );
+    assert_eq!(
         tray_status(&state_with(SyncStatus::Unconfigured, None, None)),
         Some(TrayStatus::Inactive)
     );
+}
+
+#[test]
+fn paused_and_new_fields_serialize_and_deserialize_defaults() {
+    let state = UiState {
+        sync: Some(SyncState {
+            status: SyncStatus::Paused,
+            emptied: true,
+            ..Default::default()
+        }),
+        pair_busy: true,
+        ..Default::default()
+    };
+    let json = state.to_json();
+    assert!(json.contains("\"status\":\"paused\""), "json: {json}");
+    assert!(json.contains("\"emptied\":true"), "json: {json}");
+    assert!(json.contains("\"pair_busy\":true"), "json: {json}");
+    // Old JSON without the new fields still parses (serde defaults).
+    let old = r#"{"screen":"drive","busy":false,"cli_tested":null,"cli_freshness":null,"error":null,"login_url":null,"cli_version":null,"cli_untested":false,"sync":{"status":"paused","local_root":null,"remote_root":null,"last_result":null,"settled":false,"autostart":false}}"#;
+    let parsed: UiState = serde_json::from_str(old).unwrap();
+    assert_eq!(parsed.screen, Screen::Drive);
+    assert!(!parsed.pair_busy);
+    assert!(!parsed.sync.unwrap().emptied);
 }
 
 #[test]
@@ -185,7 +218,6 @@ fn settings_roundtrip_persists_to_config_dir() {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
-        conflict_policy: Some("keep_both".into()),
     };
     rusty_drive::settings::save(&settings).unwrap();
     let loaded = rusty_drive::settings::load();

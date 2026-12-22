@@ -107,7 +107,7 @@ async fn create_local_dir_and_local_moves() {
     assert!(temp.path().join("root/docs").is_dir());
 
     std::fs::write(temp.path().join("root/docs/a.txt"), b"x").unwrap();
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let from: RelPath = vec!["docs".into(), "a.txt".into()];
     ex.apply(&[Op::MoveLocal {
         from: from.clone(),
@@ -118,7 +118,7 @@ async fn create_local_dir_and_local_moves() {
     .unwrap();
     assert!(temp.path().join("root/docs/b.txt").is_file());
 
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let from: RelPath = vec!["docs".into(), "b.txt".into()];
     ex.apply(&[Op::MoveLocal {
         from: from.clone(),
@@ -187,7 +187,7 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let docs: RelPath = vec!["docs".into()];
     ex.apply(&[Op::DeleteLocal {
         rel: docs.clone(),
@@ -207,7 +207,7 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
 
     // TrashLocal: contained XDG trash via XDG_DATA_HOME (no other test in
     // this binary touches that variable).
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let a: RelPath = vec!["a.txt".into()];
     let _guard = xdg_lock().await;
     let old = std::env::var_os("XDG_DATA_HOME");
@@ -257,9 +257,15 @@ async fn upload_batch_reports_progress() {
             rel: vec!["docs".into()],
         },
     ];
-    ex.apply_with_progress(&ops, Some(&tx)).await.unwrap();
+    let (result, applied) = ex.apply_with_progress(&ops, Some(&tx)).await;
+    result.unwrap();
+    assert_eq!(applied.len(), 3, "all three ops reported applied");
     let counts: Vec<usize> = rx.try_iter().collect();
-    assert_eq!(counts, vec![1, 2], "one progress event per batch");
+    assert_eq!(
+        counts,
+        vec![2, 3],
+        "progress counts actual applied ops (two uploads, then a dir)"
+    );
 }
 
 #[tokio::test]
@@ -318,7 +324,7 @@ async fn trash_local_falls_back_to_quarantine() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let a: RelPath = vec!["a.txt".into()];
 
     // Point XDG_DATA_HOME at a FILE: the trash library cannot create its
@@ -454,7 +460,7 @@ async fn download_refuses_to_overwrite_local_edit_after_scan() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
     let rel: RelPath = vec!["a.txt".into()];
     // The user edits the file after the scan but before the download.
     std::fs::write(temp.path().join("root/a.txt"), b"edited after scan").unwrap();
@@ -540,7 +546,7 @@ async fn quarantine_does_not_overwrite_same_basename() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap();
+    let local = scan_local(&root).unwrap().tree;
 
     let blocker = temp.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
@@ -575,4 +581,97 @@ async fn quarantine_does_not_overwrite_same_basename() {
     assert_eq!(contents.len(), 2, "both files quarantined");
     assert!(contents.contains(&b"first".to_vec()));
     assert!(contents.contains(&b"second".to_vec()));
+}
+
+#[tokio::test]
+async fn throttled_mutations_retry_and_succeed() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+
+    // Two throttled failures, then success (3 attempts total).
+    cli.fail_next([
+        rusty_drive_core::CliErrorKind::Throttled,
+        rusty_drive_core::CliErrorKind::Throttled,
+    ])
+    .await;
+    ex.apply(&[Op::UploadFile {
+        rel: vec!["a.txt".into()],
+    }])
+    .await
+    .unwrap();
+    let remote = cli.list(&RemotePath::root()).await.unwrap();
+    assert!(remote.iter().any(|n| n.name.as_deref() == Some("a.txt")));
+}
+
+#[tokio::test]
+async fn rename_verifies_source_uid_and_free_target() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.seed(
+        node("u1", "root", "a.txt", NodeType::File),
+        b"remote".to_vec(),
+    )
+    .await;
+    cli.seed(
+        node("u2", "root", "taken.txt", NodeType::File),
+        b"other".to_vec(),
+    )
+    .await;
+    let root = temp.path().join("root");
+    let staging = temp.path().join("staging");
+    let quarantine = temp.path().join("quarantine");
+    let remote = RemotePath::root();
+    let ex = executor(&cli, &root, &remote, &staging, &quarantine);
+
+    let err = ex
+        .apply(&[Op::RenameRemote {
+            from: vec!["a.txt".into()],
+            to: vec!["b.txt".into()],
+            expect_uid: "someone-else".into(),
+        }])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, rusty_drive_sync::Error::Conflict(_)),
+        "{err:?}"
+    );
+
+    let err = ex
+        .apply(&[Op::RenameRemote {
+            from: vec!["a.txt".into()],
+            to: vec!["taken.txt".into()],
+            expect_uid: "u1".into(),
+        }])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, rusty_drive_sync::Error::Conflict(_)),
+        "{err:?}"
+    );
+
+    ex.apply(&[Op::RenameRemote {
+        from: vec!["a.txt".into()],
+        to: vec!["b.txt".into()],
+        expect_uid: "u1".into(),
+    }])
+    .await
+    .unwrap();
+    let names: Vec<Option<String>> = cli
+        .list(&RemotePath::root())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert!(names.contains(&Some("b.txt".into())), "{names:?}");
 }

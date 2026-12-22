@@ -127,10 +127,18 @@ fn icon_set_maps_statuses_and_dark_variants() {
         set.for_status(TrayStatus::Offline, true)[0].data,
         set.get("Offline.Dark").unwrap()[0].data
     );
-    // Dark variants only for offline.
+    // Dark variants only for offline and paused.
     assert_eq!(
         set.for_status(TrayStatus::Synchronized, true)[0].data,
         set.get("Synchronized").unwrap()[0].data
+    );
+    assert_eq!(
+        set.for_status(TrayStatus::Paused, false)[0].data,
+        set.get("Paused").unwrap()[0].data
+    );
+    assert_eq!(
+        set.for_status(TrayStatus::Paused, true)[0].data,
+        set.get("Paused.Dark").unwrap()[0].data
     );
     // Every status maps to a bundled icon.
     for status in [
@@ -140,6 +148,7 @@ fn icon_set_maps_statuses_and_dark_variants() {
         TrayStatus::Synchronizing,
         TrayStatus::Warning,
         TrayStatus::Error,
+        TrayStatus::Paused,
     ] {
         assert!(!set.for_status(status, false).is_empty(), "{status:?}");
     }

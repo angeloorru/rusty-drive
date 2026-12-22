@@ -6,7 +6,7 @@ ApplicationWindow {
     id: window
     width: 920
     height: 640
-    visible: !controller.startMinimized
+    visible: !controller.startMinimized || !controller.trayAvailable
     title: qsTr("Rusty Drive")
 
     AppController {
@@ -42,7 +42,12 @@ ApplicationWindow {
     onClosing: (close) => {
         if (!window.quitFlag) {
             close.accepted = false
-            window.hide()
+            if (!controller.trayAvailable) {
+                // No tray to restore the window from: closing quits.
+                controller.requestQuit()
+            } else {
+                window.hide()
+            }
         }
     }
 
@@ -51,10 +56,31 @@ ApplicationWindow {
         window.appState = s
         if (s.screen && s.screen !== window.currentScreen)
             window.currentScreen = s.screen
+        // Without a tray the window is the only way back in: keep it up.
+        if (!controller.trayAvailable) {
+            if (!window.visible) {
+                window.show()
+                window.raise()
+                window.requestActivate()
+            }
+            return
+        }
+        // A paused sync (missing or emptied local folder) is a problem
+        // state: bring the window up so the user can act on it.
+        if (s.sync && s.sync.status === 'paused') {
+            window.syncHideDone = false
+            if (!window.visible) {
+                window.show()
+                window.raise()
+                window.requestActivate()
+            }
+            return
+        }
         // Once the sync pair is running, the app lives in the tray:
         // hide the window (MEGA-style, no panel needed). A CLI
         // freshness notice keeps it visible once so the user sees it.
-        if (s.sync && s.sync.status === 'running' && !window.syncHideDone
+        if (controller.trayAvailable && s.sync && s.sync.status === 'running'
+                && !window.syncHideDone
                 && s.cli_freshness !== 'outdated' && s.cli_freshness !== 'newer') {
             window.syncHideDone = true
             window.hide()

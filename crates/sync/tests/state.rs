@@ -96,3 +96,31 @@ fn corrupt_rel_json_reads_as_error() {
         .unwrap();
     assert!(db.rows().is_err(), "unparseable rel must error, not crash");
 }
+
+#[test]
+fn open_sets_schema_version_and_rejects_newer_databases() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("state.db");
+    let db = StateDb::open(&path).unwrap();
+    let version: i64 = db
+        .conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1, "fresh database gets schema version 1");
+    let mode: String = db
+        .conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal");
+    db.conn.execute_batch("PRAGMA user_version = 2").unwrap();
+    drop(db);
+
+    let err = match StateDb::open(&path) {
+        Ok(_) => panic!("newer schema version must be rejected"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("newer version"),
+        "unexpected error: {err}"
+    );
+}

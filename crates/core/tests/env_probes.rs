@@ -119,7 +119,7 @@ async fn keyring_unavailable_without_session_bus() {
         Some(Path::new("unix:path=/nonexistent")),
     );
     env.set("PROTON_DRIVE_CREDENTIALS_STORE", None);
-    let status = keyring::probe_secret_service().await;
+    let status = keyring::probe_secret_service(None).await;
     assert_eq!(status, KeyringStatus::Unavailable, "{status:?}");
 }
 
@@ -132,6 +132,19 @@ async fn keyring_available_with_credential_store_override() {
         Some(Path::new("unix:path=/nonexistent")),
     );
     env.set("PROTON_DRIVE_CREDENTIALS_STORE", Some(Path::new("pass")));
-    let status = keyring::probe_secret_service().await;
+    let status = keyring::probe_secret_service(None).await;
+    assert_eq!(status, KeyringStatus::Available, "{status:?}");
+}
+
+#[tokio::test]
+async fn keyring_available_with_explicit_override_argument() {
+    let _lock = KEYRING_LOCK.lock().await;
+    let mut env = EnvGuard::new();
+    env.set(
+        "DBUS_SESSION_BUS_ADDRESS",
+        Some(Path::new("unix:path=/nonexistent")),
+    );
+    env.set("PROTON_DRIVE_CREDENTIALS_STORE", None);
+    let status = keyring::probe_secret_service(Some("pass")).await;
     assert_eq!(status, KeyringStatus::Available, "{status:?}");
 }

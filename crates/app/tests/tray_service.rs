@@ -94,7 +94,9 @@ fn tray_spawn_without_bus_yields_noop_handle() {
     // SAFETY: serialized by ENV_LOCK.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
     let handle = rusty_drive::tray::spawn();
-    // The service failed to start: updates must be silent no-ops.
+    // The service failed to start: the handle reports unavailable and
+    // updates are silent no-ops.
+    assert!(!handle.available);
     handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false);
     handle.notify_error("detail");
     match old {

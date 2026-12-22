@@ -39,6 +39,9 @@ pub enum SyncStatus {
     /// The last remote scan was incomplete.
     Warning,
     Error,
+    /// Sync is paused until the user acts: the local folder is missing or
+    /// scanned empty while the baseline is non-empty.
+    Paused,
 }
 
 /// Phase of the pass currently in flight.
@@ -65,9 +68,11 @@ pub enum TrayStatus {
     Warning,
     Offline,
     Error,
+    Paused,
 }
 
-/// Status of the two-way sync engine (the OS-folder integration).
+/// Current sync state shown on the drive screen and mirrored onto the
+/// tray icon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
     pub status: SyncStatus,
@@ -82,6 +87,10 @@ pub struct SyncState {
     /// may show synchronized even while `last_result` still reports what
     /// was just applied.
     pub settled: bool,
+    /// The local folder scanned empty while the baseline was non-empty:
+    /// the user must confirm the deletion or restore from the cloud.
+    #[serde(default)]
+    pub emptied: bool,
     /// XDG autostart entry present (start at login).
     pub autostart: bool,
 }
@@ -105,6 +114,7 @@ pub fn tray_status(state: &UiState) -> Option<TrayStatus> {
         SyncStatus::Offline => Some(TrayStatus::Offline),
         SyncStatus::Warning => Some(TrayStatus::Warning),
         SyncStatus::Error => Some(TrayStatus::Error),
+        SyncStatus::Paused => Some(TrayStatus::Paused),
         SyncStatus::Running | SyncStatus::Syncing => {
             if s.settled {
                 Some(TrayStatus::Synchronized)
@@ -131,6 +141,9 @@ pub struct UiState {
     /// CLI version outside the probed range (untested-surface warning).
     pub cli_untested: bool,
     pub sync: Option<SyncState>,
+    /// A SetPair request is running its CLI probes; disable double submits.
+    #[serde(default)]
+    pub pair_busy: bool,
 }
 
 impl UiState {

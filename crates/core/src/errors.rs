@@ -68,7 +68,15 @@ impl fmt::Display for CliErrorKind {
 pub fn classify(stderr: &str) -> CliErrorKind {
     let s = stderr.to_lowercase();
 
+    // Phrase rules match whole words/phrases only, so a keyword embedded
+    // in a longer word does not trigger a category. NotFound is checked
+    // first so a path like `/my-files/keyring` or `/my-files/quota` in a
+    // not-found message is classified by the message, not by the path.
     let rules: &[(CliErrorKind, &[&str])] = &[
+        (
+            CliErrorKind::NotFound,
+            &["not found", "no such file", "no such node"],
+        ),
         (
             CliErrorKind::Keyring,
             &[
@@ -96,15 +104,20 @@ pub fn classify(stderr: &str) -> CliErrorKind {
         ),
         (
             CliErrorKind::Throttled,
-            &["rate limit", "too many requests", "throttl"],
+            &[
+                "rate limit",
+                "rate limited",
+                "rate limiting",
+                "rate limits",
+                "too many requests",
+                "throttle",
+                "throttled",
+                "throttling",
+            ],
         ),
         (
             CliErrorKind::Quota,
             &["quota", "insufficient", "storage limit"],
-        ),
-        (
-            CliErrorKind::NotFound,
-            &["not found", "no such file", "no such node"],
         ),
         (
             CliErrorKind::Offline,
@@ -125,7 +138,7 @@ pub fn classify(stderr: &str) -> CliErrorKind {
     ];
 
     for (kind, needles) in rules {
-        if needles.iter().any(|n| s.contains(n)) {
+        if needles.iter().any(|n| contains_phrase(&s, n)) {
             return *kind;
         }
     }
@@ -152,6 +165,17 @@ pub fn classify(stderr: &str) -> CliErrorKind {
     }
 
     CliErrorKind::Generic
+}
+
+/// True when `needle` occurs in `haystack` as a whole phrase: the characters
+/// directly before and after it are non-alphanumeric (or the string starts
+/// or ends there).
+fn contains_phrase(haystack: &str, needle: &str) -> bool {
+    haystack.match_indices(needle).any(|(i, _)| {
+        let before = haystack[..i].chars().next_back();
+        let after = haystack[i + needle.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 /// True when `needle` occurs in `haystack` without alphanumeric or path-like

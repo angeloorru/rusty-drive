@@ -16,11 +16,25 @@ fn tail_takes_last_characters() {
 #[test]
 fn uid_results_failure_is_an_error() {
     let ok: serde_json::Value = serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
-    assert!(check_uid_results(&ok).is_ok());
+    assert!(check_uid_results(&ok, 1).is_ok());
     let partial: serde_json::Value =
         serde_json::from_str(r#"[{"uid":"u1","ok":true},{"uid":"u2","ok":false}]"#).unwrap();
-    let err = check_uid_results(&partial).unwrap_err();
+    let err = check_uid_results(&partial, 2).unwrap_err();
     assert!(err.to_string().contains("u2"), "{err}");
+}
+
+#[test]
+fn uid_results_count_must_match_expected() {
+    let empty: serde_json::Value = serde_json::from_str("[]").unwrap();
+    assert!(check_uid_results(&empty, 1).is_err(), "empty array");
+    let one: serde_json::Value = serde_json::from_str(r#"[{"uid":"u1","ok":true}]"#).unwrap();
+    assert!(check_uid_results(&one, 1).is_ok());
+    let err = check_uid_results(&one, 2).unwrap_err();
+    assert!(err.to_string().contains("2"), "{err}");
+    let two: serde_json::Value =
+        serde_json::from_str(r#"[{"uid":"u1","ok":true},{"uid":"u2","ok":true}]"#).unwrap();
+    assert!(check_uid_results(&two, 2).is_ok());
+    assert!(check_uid_results(&two, 1).is_err());
 }
 
 #[test]

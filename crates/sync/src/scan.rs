@@ -14,22 +14,60 @@ use crate::model::{LocalStat, RelPath, RemoteStat};
 /// Internal state directory name inside the local root (never synced).
 pub const INTERNAL_DIR: &str = ".pdw-tmp";
 
-/// Recursively scan the local root. Symlinks are not followed.
-pub fn scan_local(root: &Path) -> std::io::Result<HashMap<RelPath, LocalStat>> {
+/// Result of a complete local scan: the synced tree plus the entries the
+/// scanner skipped (symlinks, special files, temp siblings). Skipped paths
+/// must never be mistaken for local deletions.
+pub struct LocalScan {
+    /// Complete local tree (rel path -> stat).
+    pub tree: HashMap<RelPath, LocalStat>,
+    /// Local rel paths present on disk but not synced (skipped entries).
+    /// A baseline row at one of these paths is treated as locally present
+    /// and unchanged.
+    pub skipped: HashSet<RelPath>,
+}
+
+/// True for the executor's atomic-rename temp siblings
+/// (`.name.pdw-tmp-pid-id`): crashed passes may leave them behind, and they
+/// must never sync.
+fn is_pdw_tmp_sibling(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|rest| rest.split_once(".pdw-tmp-"))
+        .is_some_and(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
+}
+
+fn scan_error(path: &Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        e.kind(),
+        format!("scanning local folder: {}: {e}", path.display()),
+    )
+}
+
+/// Recursively scan the local root. Symlinks are not followed. Any entry
+/// error aborts the whole scan (a partial map must never be planned as
+/// deletions); the error carries the path that failed.
+pub fn scan_local(root: &Path) -> std::io::Result<LocalScan> {
     let mut out = HashMap::new();
+    let mut skipped = HashSet::new();
     let mut stack: Vec<(PathBuf, RelPath)> = vec![(root.to_path_buf(), Vec::new())];
     while let Some((dir, rel)) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
+        let entries = std::fs::read_dir(&dir).map_err(|e| scan_error(&dir, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| scan_error(&dir, e))?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 debug!(path = %entry.path().display(), "skipping non-UTF-8 name");
                 continue;
             };
-            if rel.is_empty() && name == INTERNAL_DIR {
-                continue; // the state dir
+            if rel.is_empty() && (name == INTERNAL_DIR || is_pdw_tmp_sibling(name)) {
+                continue; // the state dir or a leftover atomic-write temp
             }
-            let meta = entry.metadata()?;
+            if is_pdw_tmp_sibling(name) {
+                let mut rel_child = rel.clone();
+                rel_child.push(name.to_owned());
+                skipped.insert(rel_child);
+                continue;
+            }
+            let meta = entry.metadata().map_err(|e| scan_error(&entry.path(), e))?;
             let mut rel_child = rel.clone();
             rel_child.push(name.to_owned());
             if meta.is_dir() {
@@ -53,10 +91,11 @@ pub fn scan_local(root: &Path) -> std::io::Result<HashMap<RelPath, LocalStat>> {
                 );
             } else {
                 debug!(path = %entry.path().display(), "skipping special file");
+                skipped.insert(rel_child);
             }
         }
     }
-    Ok(out)
+    Ok(LocalScan { tree: out, skipped })
 }
 
 /// The result of a remote tree scan.
@@ -160,13 +199,27 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                     debug!(uid = %node.uid, "skipping unsupported node kind");
                     continue;
                 }
-                if !visited.insert(node.uid.clone()) {
-                    continue; // cycle guard
-                }
                 let Some(name) = node.name.take() else {
                     warn!(uid = %node.uid, "skipping undecryptable node");
                     continue;
                 };
+                // Names that cannot map to a single local path component
+                // (or that would abort path joins) are skipped: they simply
+                // never sync. The reserved internal dir name is skipped at
+                // the remote root so it cannot collide with our state dir.
+                if name.is_empty()
+                    || name == "."
+                    || name == ".."
+                    || name.contains('/')
+                    || name.contains('\\')
+                    || (rel.is_empty() && name == INTERNAL_DIR)
+                {
+                    warn!(uid = %node.uid, name = %name, "skipping remote node with unsyncable name");
+                    continue;
+                }
+                if !visited.insert(node.uid.clone()) {
+                    continue; // cycle guard
+                }
                 let mut rel_child = rel.clone();
                 rel_child.push(name.clone());
                 let stat = RemoteStat::from_owned_node(node);

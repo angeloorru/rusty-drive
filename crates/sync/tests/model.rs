@@ -26,10 +26,12 @@ fn every_op_displays() {
         Op::RenameRemote {
             from: from.clone(),
             to: to.clone(),
+            expect_uid: "u1".into(),
         },
         Op::MoveRemote {
             from: from.clone(),
             to: to.clone(),
+            expect_uid: "u1".into(),
         },
         Op::MoveLocal {
             from: from.clone(),

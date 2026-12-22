@@ -122,6 +122,9 @@ pub fn decode_ico(bytes: &[u8]) -> Result<Vec<Decoded>, Error> {
 pub struct IconSet {
     /// Status name ("Active", "Offline.Dark", ...) to decoded frames.
     by_name: BTreeMap<&'static str, Vec<Decoded>>,
+    /// Prepared SNI pixmaps per icon name, built once with the set so
+    /// `for_status` does not rebuild frame metadata on every DBus read.
+    prepared: BTreeMap<&'static str, Vec<ksni::Icon>>,
 }
 
 /// Every bundled tray icon, embedded at compile time.
@@ -204,14 +207,26 @@ impl IconSet {
     /// failure).
     pub fn load_embedded() -> Self {
         let mut by_name = BTreeMap::new();
+        let mut prepared = BTreeMap::new();
         for (name, bytes) in EMBEDDED {
-            by_name.insert(*name, decode_ico(bytes).expect("bundled icon decodes"));
+            let frames = decode_ico(bytes).expect("bundled icon decodes");
+            let pixmaps = frames
+                .iter()
+                .map(|d| ksni::Icon {
+                    width: d.width as i32,
+                    height: d.height as i32,
+                    data: d.data.clone(),
+                })
+                .collect();
+            by_name.insert(*name, frames);
+            prepared.insert(*name, pixmaps);
         }
-        Self { by_name }
+        Self { by_name, prepared }
     }
 
     /// SNI pixmaps for one tray status. Status names mirror the upstream
-    /// Windows app's AppIconStatus enum; only `offline` has a dark variant.
+    /// Windows app's AppIconStatus enum; only `offline` and `paused` have
+    /// dark variants.
     pub fn for_status(&self, status: TrayStatus, dark: bool) -> Vec<ksni::Icon> {
         let name = match status {
             TrayStatus::Active => "Active",
@@ -227,16 +242,16 @@ impl IconSet {
                     "Offline"
                 }
             }
+            TrayStatus::Paused => {
+                if dark {
+                    "Paused.Dark"
+                } else {
+                    "Paused"
+                }
+            }
         };
-        match self.by_name.get(name) {
-            Some(frames) => frames
-                .iter()
-                .map(|d| ksni::Icon {
-                    width: d.width as i32,
-                    height: d.height as i32,
-                    data: d.data.clone(),
-                })
-                .collect(),
+        match self.prepared.get(name) {
+            Some(icons) => icons.clone(),
             None => Vec::new(),
         }
     }

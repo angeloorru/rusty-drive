@@ -6,6 +6,7 @@
 //! (`src/main.rs` imports this crate).
 
 pub mod cxxqt_object;
+pub mod instance;
 pub mod opener;
 pub mod service;
 pub mod settings;

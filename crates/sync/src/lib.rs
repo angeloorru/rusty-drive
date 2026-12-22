@@ -25,6 +25,8 @@ pub enum Error {
     Path(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("local sync folder is missing")]
+    LocalRootMissing,
     #[error("{0}")]
     Other(String),
 }

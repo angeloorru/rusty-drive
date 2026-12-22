@@ -14,7 +14,8 @@ fn local_scan_walks_tree_and_skips_internal_dir() {
     std::fs::write(temp.path().join("docs/a.txt"), b"hello").unwrap();
     std::fs::write(temp.path().join(INTERNAL_DIR).join("state.db"), b"x").unwrap();
 
-    let tree = scan_local(temp.path()).unwrap();
+    let scan = scan_local(temp.path()).unwrap();
+    let tree = &scan.tree;
     assert!(tree.contains_key(&vec!["docs".to_string()]));
     assert!(tree.contains_key(&vec!["docs".to_string(), "a.txt".to_string()]));
     assert!(
@@ -107,4 +108,68 @@ async fn remote_scan_retries_throttled_listings() {
     let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
     assert!(scan.complete, "one throttle retries and succeeds");
     assert!(!scan.offline);
+}
+
+#[test]
+fn local_scan_skips_temp_siblings_and_records_symlinks() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("a.txt"), b"hello").unwrap();
+    std::fs::write(temp.path().join(".a.txt.pdw-tmp-1-2"), b"stale").unwrap();
+    std::fs::create_dir_all(temp.path().join("docs")).unwrap();
+    std::fs::write(temp.path().join("docs/.b.txt.pdw-tmp-3-4"), b"stale").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.txt", temp.path().join("link.txt")).unwrap();
+
+    let scan = scan_local(temp.path()).unwrap();
+    assert!(scan.tree.contains_key(&vec!["a.txt".to_string()]));
+    assert!(
+        !scan
+            .tree
+            .contains_key(&vec![".a.txt.pdw-tmp-1-2".to_string()]),
+        "root temp sibling must not sync: {:?}",
+        scan.tree
+    );
+    assert!(
+        !scan
+            .tree
+            .contains_key(&vec!["docs".to_string(), ".b.txt.pdw-tmp-3-4".to_string()]),
+        "nested temp sibling must not sync: {:?}",
+        scan.tree
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            !scan.tree.contains_key(&vec!["link.txt".to_string()]),
+            "symlinks must not sync"
+        );
+        assert!(
+            scan.skipped.contains(&vec!["link.txt".to_string()]),
+            "skipped symlink must be recorded: {:?}",
+            scan.skipped
+        );
+    }
+}
+
+#[tokio::test]
+async fn remote_scan_skips_invalid_names_and_internal_dir() {
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    cli.seed(node("u1", "root", "a/b.txt", NodeType::File), b"x".to_vec())
+        .await;
+    cli.seed(node("u2", "root", "..", NodeType::Folder), vec![])
+        .await;
+    cli.seed(node("u3", "root", ".pdw-tmp", NodeType::Folder), vec![])
+        .await;
+    cli.seed(node("u4", "root", "ok.txt", NodeType::File), b"ok".to_vec())
+        .await;
+
+    let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
+    assert!(scan.complete, "invalid names must not abort the scan");
+    assert!(scan.tree.contains_key(&vec!["ok.txt".to_string()]));
+    assert!(!scan.tree.contains_key(&vec!["a/b.txt".to_string()]));
+    assert!(!scan.tree.contains_key(&vec!["..".to_string()]));
+    assert!(
+        !scan.tree.contains_key(&vec![INTERNAL_DIR.to_string()]),
+        "remote .pdw-tmp must be skipped"
+    );
 }

@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, ChildStdout};
 
 use crate::argv;
@@ -45,6 +45,17 @@ impl StderrBuf {
         }
     }
 
+    /// Whole retained stderr as a lossy string (capped at the configured
+    /// limit, not just the tail).
+    #[doc(hidden)]
+    pub fn full(&self) -> String {
+        let (a, b) = self.buf.as_slices();
+        let mut bytes = Vec::with_capacity(a.len() + b.len());
+        bytes.extend_from_slice(a);
+        bytes.extend_from_slice(b);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     #[doc(hidden)]
     pub fn tail(&mut self) -> String {
         let bytes = self.buf.make_contiguous();
@@ -53,13 +64,75 @@ impl StderrBuf {
     }
 }
 
+/// Capped line splitter over the child's stdout: bytes accumulate in a
+/// bounded carry buffer until a newline, and exceeding the cap returns
+/// [`Error::OutputOverflow`] instead of growing without bound.
+struct CappedLines {
+    stdout: ChildStdout,
+    carry: Vec<u8>,
+    cap: usize,
+}
+
+impl CappedLines {
+    fn new(stdout: ChildStdout, cap: usize) -> Self {
+        Self {
+            stdout,
+            carry: Vec::new(),
+            cap,
+        }
+    }
+
+    async fn read_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stdout.read(buf).await
+    }
+
+    /// Append a chunk and return every complete line it finished.
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<String>> {
+        self.carry.extend_from_slice(chunk);
+        let mut lines = Vec::new();
+        while let Some(pos) = self.carry.iter().position(|&b| b == b'\n') {
+            if pos > self.cap {
+                return Err(Error::OutputOverflow(self.cap));
+            }
+            let mut line: Vec<u8> = self.carry.drain(..=pos).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+        }
+        if self.carry.len() > self.cap {
+            return Err(Error::OutputOverflow(self.cap));
+        }
+        Ok(lines)
+    }
+
+    /// Trailing bytes at EOF as a final unterminated line.
+    fn finish(&mut self) -> Result<Option<String>> {
+        if self.carry.is_empty() {
+            return Ok(None);
+        }
+        if self.carry.len() > self.cap {
+            return Err(Error::OutputOverflow(self.cap));
+        }
+        let mut line = std::mem::take(&mut self.carry);
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(Some(String::from_utf8_lossy(&line).into_owned()))
+    }
+}
+
 pub struct LoginAttempt {
     child: Option<Child>,
-    lines: Option<tokio::io::Lines<BufReader<ChildStdout>>>,
+    stdout: Option<CappedLines>,
     stderr: Option<ChildStderr>,
     stderr_buf: StderrBuf,
     stderr_eof: bool,
     reaped: bool,
+    /// URL observed while draining; surfaced by the next
+    /// [`wait_for_sign_in_url`](Self::wait_for_sign_in_url) call.
+    pending_url: Option<String>,
 }
 
 impl LoginAttempt {
@@ -67,6 +140,7 @@ impl LoginAttempt {
         binary: &Path,
         env: &CliEnv,
         mode: SpawnMode,
+        stdout_cap: usize,
         stderr_cap: usize,
     ) -> Result<Self> {
         let mut child = build_command(mode, binary, &argv::auth_login(), env).spawn()?;
@@ -74,79 +148,198 @@ impl LoginAttempt {
         let stderr = child.stderr.take().expect("stderr piped");
         Ok(Self {
             child: Some(child),
-            lines: Some(BufReader::new(stdout).lines()),
+            stdout: Some(CappedLines::new(stdout, stdout_cap)),
             stderr: Some(stderr),
             stderr_buf: StderrBuf::new(stderr_cap),
             stderr_eof: false,
             reaped: false,
+            pending_url: None,
         })
     }
 
     /// A completed, successful attempt (for `InMemoryCli` and tests).
-    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn fake() -> Self {
         Self {
             child: None,
-            lines: None,
+            stdout: None,
             stderr: None,
             stderr_buf: StderrBuf::new(0),
-            stderr_eof: false,
+            stderr_eof: true,
             reaped: true,
+            pending_url: None,
         }
     }
 
     /// Stream stdout until the sign-in URL appears or the child exits.
     /// Returns `None` when the child exited without emitting one. Stderr is
-    /// drained concurrently into a capped tail buffer so a verbose child
-    /// cannot block on a full stderr pipe.
+    /// drained concurrently into a capped buffer so a verbose child cannot
+    /// block on a full stderr pipe.
     pub async fn wait_for_sign_in_url(&mut self) -> Result<Option<String>> {
-        let Self {
-            lines,
-            stderr,
-            stderr_buf,
-            stderr_eof,
-            ..
-        } = self;
-        let Some(lines) = lines.as_mut() else {
-            return Ok(None);
-        };
+        if let Some(url) = self.pending_url.take() {
+            return Ok(Some(url));
+        }
         loop {
-            if *stderr_eof || stderr.is_none() {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
+            let Self {
+                stdout,
+                stderr,
+                stderr_buf,
+                stderr_eof,
+                ..
+            } = self;
+            if stdout.is_none() {
+                return Ok(None);
+            }
+            let stderr_active = !*stderr_eof && stderr.is_some();
+            let mut out_chunk = [0u8; 8192];
+            let mut err_chunk = [0u8; 8192];
+            if !stderr_active {
+                let read = match stdout.as_mut() {
+                    Some(reader) => reader.read_chunk(&mut out_chunk).await,
+                    None => Ok(0),
+                };
+                let n = read.map_err(|e| Error::Other(format!("Reading login output: {e}")))?;
+                let Some(reader) = stdout.as_mut() else {
+                    return Ok(None);
+                };
+                if n == 0 {
+                    let last = reader.finish()?;
+                    *stdout = None;
+                    if let Some(line) = last {
                         if let Some(url) = extract_sign_in_url(&line) {
                             return Ok(Some(url));
                         }
                     }
-                    Ok(None) => return Ok(None),
-                    Err(e) => return Err(Error::Other(format!("Reading login output: {e}"))),
+                    return Ok(None);
+                }
+                for line in reader.push(&out_chunk[..n])? {
+                    if let Some(url) = extract_sign_in_url(&line) {
+                        return Ok(Some(url));
+                    }
                 }
                 continue;
             }
-            let mut chunk = [0u8; 8192];
-            let Some(stderr) = stderr.as_mut() else {
-                continue;
-            };
             tokio::select! {
-                line = lines.next_line() => {
-                    match line {
-                        Ok(Some(line)) => {
+                read = async {
+                    match stdout.as_mut() {
+                        Some(reader) => reader.read_chunk(&mut out_chunk).await,
+                        None => Ok(0),
+                    }
+                } => {
+                    let n = read.map_err(|e| Error::Other(format!("Reading login output: {e}")))?;
+                    let Some(reader) = stdout.as_mut() else {
+                        return Ok(None);
+                    };
+                    if n == 0 {
+                        let last = reader.finish()?;
+                        *stdout = None;
+                        if let Some(line) = last {
                             if let Some(url) = extract_sign_in_url(&line) {
                                 return Ok(Some(url));
                             }
                         }
-                        Ok(None) => return Ok(None),
-                        Err(e) => return Err(Error::Other(format!("Reading login output: {e}"))),
+                        return Ok(None);
+                    }
+                    let lines = reader.push(&out_chunk[..n])?;
+                    for line in lines {
+                        if let Some(url) = extract_sign_in_url(&line) {
+                            return Ok(Some(url));
+                        }
                     }
                 }
-                read = stderr.read(&mut chunk) => {
+                read = async {
+                    match stderr.as_mut() {
+                        Some(stderr) => stderr.read(&mut err_chunk).await,
+                        None => Ok(0),
+                    }
+                }, if stderr_active => {
                     match read {
-                        Ok(0) | Err(_) => *stderr_eof = true,
-                        Ok(n) => stderr_buf.push(&chunk[..n]),
+                        Ok(0) | Err(_) => {
+                            *stderr_eof = true;
+                            *stderr = None;
+                        }
+                        Ok(n) => stderr_buf.push(&err_chunk[..n]),
                     }
                 }
             }
+        }
+    }
+
+    /// Drain pending output while the child runs: stderr goes into the
+    /// capped buffer, stdout lines are consumed (a sign-in URL found there
+    /// is stashed for a later [`wait_for_sign_in_url`](Self::wait_for_sign_in_url)
+    /// call). Resolves when both pipes are closed.
+    ///
+    /// Dropping the returned future early leaves the login child running and
+    /// is safe to re-arm repeatedly in a `tokio::select!` loop with a sleep
+    /// arm: all partial-line and stderr state lives on the attempt.
+    pub async fn drain(&mut self) {
+        loop {
+            let stdout_active = self.stdout.is_some();
+            let stderr_active = !self.stderr_eof && self.stderr.is_some();
+            if !stdout_active && !stderr_active {
+                return;
+            }
+            let mut out_chunk = [0u8; 8192];
+            let mut err_chunk = [0u8; 8192];
+            tokio::select! {
+                read = async {
+                    match self.stdout.as_mut() {
+                        Some(reader) => reader.read_chunk(&mut out_chunk).await,
+                        None => Ok(0),
+                    }
+                }, if stdout_active => {
+                    match read {
+                        Ok(0) | Err(_) => {
+                            if let Some(reader) = self.stdout.as_mut() {
+                                if let Ok(Some(line)) = reader.finish() {
+                                    self.note_line(&line);
+                                }
+                            }
+                            self.stdout = None;
+                        }
+                        Ok(n) => {
+                            let lines = match self.stdout.as_mut() {
+                                Some(reader) => reader.push(&out_chunk[..n]),
+                                None => Ok(Vec::new()),
+                            };
+                            match lines {
+                                Ok(lines) => {
+                                    for line in lines {
+                                        self.note_line(&line);
+                                    }
+                                }
+                                Err(_) => {
+                                    // Overlong stdout line: stop consuming
+                                    // stdout (bounded memory) and keep
+                                    // draining stderr.
+                                    self.stdout = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                read = async {
+                    match self.stderr.as_mut() {
+                        Some(stderr) => stderr.read(&mut err_chunk).await,
+                        None => Ok(0),
+                    }
+                }, if stderr_active => {
+                    match read {
+                        Ok(0) | Err(_) => {
+                            self.stderr_eof = true;
+                            self.stderr = None;
+                        }
+                        Ok(n) => self.stderr_buf.push(&err_chunk[..n]),
+                    }
+                }
+            }
+        }
+    }
+
+    fn note_line(&mut self, line: &str) {
+        if self.pending_url.is_none() {
+            self.pending_url = extract_sign_in_url(line);
         }
     }
 
@@ -173,11 +366,12 @@ impl LoginAttempt {
     pub async fn wait_exit(mut self) -> Result<LoginExit> {
         let Self {
             child,
-            lines,
+            stdout,
             stderr,
             stderr_buf,
             stderr_eof,
             reaped,
+            ..
         } = &mut self;
 
         let mut child_done = child.is_none();
@@ -186,14 +380,15 @@ impl LoginAttempt {
 
         loop {
             let stderr_active = !*stderr_eof && stderr.is_some();
-            let stdout_active = lines.is_some();
+            let stdout_active = stdout.is_some();
             if child_done && !stdout_active && !stderr_active {
                 break;
             }
             if child_done && grace_deadline.is_none() {
                 grace_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
             }
-            let mut chunk = [0u8; 8192];
+            let mut out_chunk = [0u8; 8192];
+            let mut err_chunk = [0u8; 8192];
             let timeout = async {
                 match grace_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -201,27 +396,35 @@ impl LoginAttempt {
                 }
             };
             tokio::select! {
-                biased;
                 read = async {
                     match stderr.as_mut() {
-                        Some(stderr) => stderr.read(&mut chunk).await,
+                        Some(stderr) => stderr.read(&mut err_chunk).await,
                         None => Ok(0),
                     }
                 }, if stderr_active => {
                     match read {
-                        Ok(0) | Err(_) => *stderr_eof = true,
-                        Ok(n) => stderr_buf.push(&chunk[..n]),
+                        Ok(0) | Err(_) => {
+                            *stderr_eof = true;
+                            *stderr = None;
+                        }
+                        Ok(n) => stderr_buf.push(&err_chunk[..n]),
                     }
                 }
-                line = async {
-                    match lines.as_mut() {
-                        Some(lines) => lines.next_line().await,
-                        None => Ok(None),
+                read = async {
+                    match stdout.as_mut() {
+                        Some(reader) => reader.read_chunk(&mut out_chunk).await,
+                        None => Ok(0),
                     }
                 }, if stdout_active => {
-                    match line {
-                        Ok(Some(_)) => {}
-                        Ok(None) | Err(_) => *lines = None,
+                    match read {
+                        Ok(0) | Err(_) => {
+                            *stdout = None;
+                        }
+                        Ok(n) => {
+                            if let Some(reader) = stdout.as_mut() {
+                                reader.push(&out_chunk[..n])?;
+                            }
+                        }
                     }
                 }
                 res = async {
@@ -237,6 +440,7 @@ impl LoginAttempt {
             }
         }
         *reaped = true;
+        let stderr_full = stderr_buf.full();
         let stderr_tail = stderr_buf.tail();
 
         let success = status.as_ref().map(|s| s.success()).unwrap_or(true);
@@ -244,7 +448,7 @@ impl LoginAttempt {
         let kind = if success {
             CliErrorKind::Generic
         } else {
-            classify(&stderr_tail)
+            classify(&stderr_full)
         };
         Ok(LoginExit {
             success,

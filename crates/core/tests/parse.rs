@@ -219,3 +219,42 @@ fn cli_version_text_parses_and_falls_back() {
     assert_eq!(c.cli, "");
     assert_eq!(c.sdk, "");
 }
+
+#[test]
+fn transfer_summary_rejects_wrong_shapes() {
+    // NDJSON progress lines wrapped as an array.
+    let array = json!([{"transferredItems": 1}, {"transferredItems": 2}]);
+    assert!(
+        matches!(transfer_summary(&array), Err(Error::Schema(_))),
+        "array shape"
+    );
+    // Empty object.
+    assert!(
+        matches!(transfer_summary(&json!({})), Err(Error::Schema(_))),
+        "empty object"
+    );
+    // Changed schema.
+    assert!(
+        matches!(
+            transfer_summary(&json!({"done": true})),
+            Err(Error::Schema(_))
+        ),
+        "unknown field"
+    );
+    // Scalar values.
+    assert!(
+        matches!(transfer_summary(&json!("nope")), Err(Error::Schema(_))),
+        "scalar"
+    );
+    // Nested context without a recognized counter field.
+    assert!(
+        matches!(
+            transfer_summary(&json!({"summary": {"other": 1}})),
+            Err(Error::Schema(_))
+        ),
+        "nested context"
+    );
+    // A recognized counter or array field keeps the summary valid.
+    assert!(transfer_summary(&json!({"skipped": [{"name": "a"}]})).is_ok());
+    assert!(transfer_summary(&json!({"transferred": 3})).is_ok());
+}

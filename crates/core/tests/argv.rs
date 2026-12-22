@@ -114,7 +114,14 @@ fn golden_rename_move_trash_restore() {
     let a = RemotePath::parse("/my-files/a.txt").unwrap();
     assert_eq!(
         rename(&a, "b.txt"),
-        os(&["filesystem", "rename", "/my-files/a.txt", "b.txt", "--json"])
+        os(&[
+            "filesystem",
+            "rename",
+            "/my-files/a.txt",
+            "--json",
+            "--",
+            "b.txt"
+        ])
     );
     assert_eq!(
         move_nodes(
@@ -136,5 +143,44 @@ fn golden_rename_move_trash_restore() {
     assert_eq!(
         restore(&[a]),
         os(&["filesystem", "restore", "/my-files/a.txt", "--json"])
+    );
+}
+
+#[test]
+fn golden_create_folder_and_dash_names_use_terminator() {
+    let parent = RemotePath::root();
+    assert_eq!(
+        create_folder(&parent, "docs"),
+        os(&[
+            "filesystem",
+            "create-folder",
+            "/my-files",
+            "--json",
+            "--",
+            "docs"
+        ])
+    );
+    assert_eq!(
+        create_folder(&parent, "-archive"),
+        os(&[
+            "filesystem",
+            "create-folder",
+            "/my-files",
+            "--json",
+            "--",
+            "-archive"
+        ])
+    );
+    let p = RemotePath::parse("/my-files/a.txt").unwrap();
+    assert_eq!(
+        rename(&p, "-archive"),
+        os(&[
+            "filesystem",
+            "rename",
+            "/my-files/a.txt",
+            "--json",
+            "--",
+            "-archive"
+        ])
     );
 }

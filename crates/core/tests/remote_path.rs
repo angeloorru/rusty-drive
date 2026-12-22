@@ -81,3 +81,20 @@ fn trailing_slash_and_whitespace_are_tolerated() {
         "/my-files"
     );
 }
+
+#[test]
+fn escaped_trailing_slash_in_name_roundtrips() {
+    let joined = RemotePath::root().join("foo/").unwrap();
+    assert_eq!(joined.as_str(), "/my-files/foo\\/");
+    assert_eq!(joined.file_name().as_deref(), Some("foo/"));
+    assert_eq!(joined.parent().unwrap(), RemotePath::root());
+
+    let parsed = RemotePath::parse(joined.as_str()).unwrap();
+    assert_eq!(parsed, joined);
+    assert_eq!(parsed.as_str(), "/my-files/foo\\/");
+    assert_eq!(parsed.file_name().as_deref(), Some("foo/"));
+    assert_eq!(parsed.parent().unwrap(), RemotePath::root());
+
+    // A genuinely delimited trailing slash is still stripped.
+    assert_eq!(RemotePath::parse("/my-files/foo\\//").unwrap(), joined);
+}

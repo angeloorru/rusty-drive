@@ -33,7 +33,7 @@ pub struct Surface {
 impl Surface {
     pub fn from_cli_version(v: &CliVersion) -> Self {
         let version = extract_version(&v.cli);
-        let known = version.starts_with("0.9");
+        let known = is_known_version(&version);
         Self {
             version,
             known,
@@ -50,6 +50,13 @@ impl Surface {
             has_permanent_delete: true,
         }
     }
+}
+
+/// The probed range is the 0.9 minor line; compare the major.minor pair
+/// exactly so versions like 0.90.x or 0.99.x are not treated as known.
+fn is_known_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    matches!((parts.next(), parts.next()), (Some("0"), Some("9")))
 }
 
 /// "cli-drive@0.9.0+75612299" -> "0.9.0"

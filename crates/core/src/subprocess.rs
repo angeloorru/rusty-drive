@@ -30,6 +30,9 @@ use crate::types::{CliVersion, DownloadOpts, RemoteNode, TransferSummary, Upload
 pub const DEFAULT_STDOUT_CAP: usize = 64 * 1024 * 1024; // 64 MiB
 pub const DEFAULT_STDERR_CAP: usize = 1024 * 1024; // 1 MiB
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long to keep reading stdout/stderr after the child has exited, in
+/// case a helper process inherited the pipes and keeps them open.
+pub const DEFAULT_EOF_GRACE: Duration = Duration::from_secs(5);
 
 /// Environment overrides applied to every CLI invocation.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +65,7 @@ pub struct SubprocessCli {
     stdout_cap: usize,
     stderr_cap: usize,
     command_timeout: Duration,
+    eof_grace: Duration,
 }
 
 /// How the CLI process is launched. Inside a Flatpak sandbox the CLI
@@ -172,6 +176,7 @@ impl SubprocessCli {
             stdout_cap: DEFAULT_STDOUT_CAP,
             stderr_cap: DEFAULT_STDERR_CAP,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
+            eof_grace: DEFAULT_EOF_GRACE,
         }
     }
 
@@ -191,6 +196,13 @@ impl SubprocessCli {
 
     pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
         self.command_timeout = timeout;
+        self
+    }
+
+    /// Only for tests: shorten the post-exit stdout/stderr EOF grace.
+    #[doc(hidden)]
+    pub fn with_eof_grace(mut self, grace: Duration) -> Self {
+        self.eof_grace = grace;
         self
     }
 
@@ -218,11 +230,15 @@ impl SubprocessCli {
         let stdout = guard.stdout_take().expect("stdout piped");
         let stderr = guard.stderr_take().expect("stderr piped");
 
-        // Plain futures polled by join! in this task. No tokio::spawn.
+        // Plain futures polled by select! in this task. No tokio::spawn.
         // (Spawned tasks turned out to be unreliable on some of the app's
         // single-threaded runtimes and deadlocked the whole command.)
-        let stdout_task = read_limited(stdout, self.stdout_cap);
-        let stderr_task = read_limited(stderr, self.stderr_cap);
+        let mut stdout_reader = CappedReader::new(stdout, self.stdout_cap);
+        let mut stderr_reader = CappedReader::new(stderr, self.stderr_cap);
+        let mut stdout_done = false;
+        let mut stderr_done = false;
+        let mut stdout_err: Option<Error> = None;
+        let mut stderr_err: Option<Error> = None;
 
         let wait = async {
             match kind {
@@ -239,13 +255,74 @@ impl SubprocessCli {
                 RunKind::Transfer => guard.wait().await.map_err(Error::Launch),
             }
         };
+        let mut wait_fut = Box::pin(wait);
+        let mut wait_out: Option<Result<std::process::ExitStatus>> = None;
+        let mut grace_deadline: Option<tokio::time::Instant> = None;
 
         tracing::debug!(pid, "cli waiting for completion");
-        let (status, stdout, stderr) = tokio::join!(wait, stdout_task, stderr_task);
+        loop {
+            if matches!(wait_out, Some(Err(_))) {
+                break;
+            }
+            let stdout_active = !stdout_done && stdout_err.is_none();
+            let stderr_active = !stderr_done && stderr_err.is_none();
+            let child_done = wait_out.is_some();
+            if child_done && !stdout_active && !stderr_active {
+                break;
+            }
+            if child_done && grace_deadline.is_none() {
+                grace_deadline = Some(tokio::time::Instant::now() + self.eof_grace);
+            }
+            let timeout = async {
+                match grace_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                res = stdout_reader.next_chunk(), if stdout_active => {
+                    match res {
+                        Ok(true) => {}
+                        Ok(false) => stdout_done = true,
+                        Err(e) => {
+                            stdout_err = Some(e);
+                            stdout_done = true;
+                        }
+                    }
+                }
+                res = stderr_reader.next_chunk(), if stderr_active => {
+                    match res {
+                        Ok(true) => {}
+                        Ok(false) => stderr_done = true,
+                        Err(e) => {
+                            stderr_err = Some(e);
+                            stderr_done = true;
+                        }
+                    }
+                }
+                res = wait_fut.as_mut(), if !child_done => {
+                    wait_out = Some(res);
+                }
+                _ = timeout, if grace_deadline.is_some() => {
+                    // The child exited but left its output pipes open (for
+                    // example a helper process inherited them). Stop waiting
+                    // for EOF after a short grace period.
+                    tracing::debug!(pid, "cli left output pipes open after exit");
+                    break;
+                }
+            }
+        }
+        drop(wait_fut);
         tracing::debug!(pid, "cli completed");
-        let status = status?;
-        let stdout = stdout?;
-        let stderr = stderr?;
+        let status = wait_out.expect("wait future completes before the loop exits")?;
+        let stdout = match stdout_err {
+            Some(e) => return Err(e),
+            None => stdout_reader.out,
+        };
+        let stderr = match stderr_err {
+            Some(e) => return Err(e),
+            None => stderr_reader.out,
+        };
         guard.mark_reaped();
 
         if !status.success() {
@@ -270,7 +347,14 @@ impl DriveCli for SubprocessCli {
     }
 
     async fn login(&self) -> Result<LoginAttempt> {
-        LoginAttempt::spawn(&self.path, &self.env, self.spawn_mode, self.stderr_cap).await
+        LoginAttempt::spawn(
+            &self.path,
+            &self.env,
+            self.spawn_mode,
+            self.stdout_cap,
+            self.stderr_cap,
+        )
+        .await
     }
 
     async fn logout(&self) -> Result<()> {
@@ -298,8 +382,13 @@ impl DriveCli for SubprocessCli {
             .run(argv::create_folder(parent, name), RunKind::Command)
             .await?;
         let v = parse::parse_output(&out)?;
-        // Tolerate {"created": {...}} wrappers.
-        let node_v = parse::pick_path(&v, &["created", "folder", "node"]).unwrap_or(&v);
+        // Tolerate {"created": {...}}, {"folder": {...}}, {"node": {...}}
+        // wrappers. A node's own `folder` metadata field must not be
+        // mistaken for a wrapper, so only accept a candidate that parses as
+        // a node; otherwise fall back to the top-level value.
+        let node_v = parse::pick(&v, &["created", "folder", "node"])
+            .filter(|candidate| parse::node(candidate).is_ok())
+            .unwrap_or(&v);
         parse::node(node_v)
     }
 
@@ -337,26 +426,34 @@ impl DriveCli for SubprocessCli {
         let out = self
             .run(argv::move_nodes(paths, target_parent), RunKind::Command)
             .await?;
-        check_uid_results(&parse::parse_output(&out)?)
+        check_uid_results(&parse::parse_output(&out)?, paths.len())
     }
 
     async fn trash(&self, paths: &[RemotePath]) -> Result<()> {
         let out = self.run(argv::trash(paths), RunKind::Command).await?;
-        check_uid_results(&parse::parse_output(&out)?)
+        check_uid_results(&parse::parse_output(&out)?, paths.len())
     }
 
     async fn restore(&self, paths: &[RemotePath]) -> Result<()> {
         let out = self.run(argv::restore(paths), RunKind::Command).await?;
-        check_uid_results(&parse::parse_output(&out)?)
+        check_uid_results(&parse::parse_output(&out)?, paths.len())
     }
 }
 
-/// Validate the documented per-item `{"uid", "ok"}` result array.
+/// Validate the documented per-item `{"uid", "ok"}` result array: every
+/// entry must report success and there must be exactly one result per
+/// requested path.
 #[doc(hidden)]
-pub fn check_uid_results(v: &serde_json::Value) -> Result<()> {
+pub fn check_uid_results(v: &serde_json::Value, expected: usize) -> Result<()> {
     let results = parse::uid_results(v)?;
     if let Some((uid, _)) = results.iter().find(|(_, ok)| !ok) {
         return Err(Error::Other(format!("CLI reported failure for node {uid}")));
+    }
+    if results.len() != expected {
+        return Err(Error::Schema(format!(
+            "expected {expected} per-item results, got {}",
+            results.len()
+        )));
     }
     Ok(())
 }
@@ -434,18 +531,51 @@ pub(crate) fn kill_process_group(pid: u32) {
     }
 }
 
-async fn read_limited<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; 8192];
-    let mut out = Vec::new();
-    loop {
-        let n = reader.read(&mut buf).await?;
+/// Bounded reader that accumulates up to `cap` bytes, then fails with
+/// [`Error::OutputOverflow`] and closes the pipe so the child sees EPIPE
+/// instead of blocking on a full pipe.
+struct CappedReader<R> {
+    reader: Option<R>,
+    out: Vec<u8>,
+    cap: usize,
+}
+
+impl<R: AsyncRead + Unpin> CappedReader<R> {
+    fn new(reader: R, cap: usize) -> Self {
+        Self {
+            reader: Some(reader),
+            out: Vec::new(),
+            cap,
+        }
+    }
+
+    /// Read one chunk. `Ok(true)` means more data may follow, `Ok(false)`
+    /// means EOF.
+    async fn next_chunk(&mut self) -> Result<bool> {
+        let mut buf = [0u8; 8192];
+        let read = {
+            let Some(reader) = self.reader.as_mut() else {
+                return Ok(false);
+            };
+            reader.read(&mut buf).await
+        };
+        let n = match read {
+            Ok(n) => n,
+            Err(e) => {
+                self.reader = None;
+                return Err(Error::Launch(e));
+            }
+        };
         if n == 0 {
-            return Ok(out);
+            self.reader = None;
+            return Ok(false);
         }
-        out.extend_from_slice(&buf[..n]);
-        if out.len() > cap {
-            return Err(Error::OutputOverflow(cap));
+        self.out.extend_from_slice(&buf[..n]);
+        if self.out.len() > self.cap {
+            self.reader = None;
+            return Err(Error::OutputOverflow(self.cap));
         }
+        Ok(true)
     }
 }
 

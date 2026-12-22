@@ -1,10 +1,10 @@
 //! Planner matrix + safety-invariant tests. Pure functions, no network,
 //! no filesystem beyond what the tests build in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusty_drive_sync::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
-use rusty_drive_sync::plan::{PlanInput, plan};
+use rusty_drive_sync::plan::{Case, PlanInput, classify, parse_mtime_ms, plan};
 
 fn lstat(is_dir: bool, size: u64, mtime_ms: i64) -> LocalStat {
     LocalStat {
@@ -42,6 +42,7 @@ struct InputBuilder {
     baseline: HashMap<RelPath, BaselineRow>,
     local: HashMap<RelPath, LocalStat>,
     remote: HashMap<RelPath, RemoteStat>,
+    skipped: HashSet<RelPath>,
     complete_scan: bool,
     policy: ConflictPolicy,
 }
@@ -52,6 +53,7 @@ impl InputBuilder {
             baseline: HashMap::new(),
             local: HashMap::new(),
             remote: HashMap::new(),
+            skipped: HashSet::new(),
             complete_scan: true,
             policy: ConflictPolicy::KeepBoth,
         }
@@ -91,6 +93,12 @@ impl InputBuilder {
         self
     }
 
+    fn skip(mut self, rel: &[&str]) -> Self {
+        self.skipped
+            .insert(rel.iter().map(|s| s.to_string()).collect());
+        self
+    }
+
     fn go(self) -> Vec<Op> {
         plan(&PlanInput {
             baseline: &self.baseline,
@@ -98,6 +106,7 @@ impl InputBuilder {
             remote: &self.remote,
             complete_scan: self.complete_scan,
             policy: self.policy,
+            skipped: &self.skipped,
         })
     }
 }
@@ -516,6 +525,7 @@ fn local_file_rename_same_parent_is_remote_rename() {
         vec![Op::RenameRemote {
             from: vec!["a.txt".into()],
             to: vec!["b.txt".into()],
+            expect_uid: "u1".into(),
         }]
     );
 }
@@ -541,7 +551,7 @@ fn local_file_move_cross_parent_is_remote_move() {
     assert!(
         ops.iter().any(|o| matches!(
             o,
-            Op::MoveRemote { from, to }
+            Op::MoveRemote { from, to, .. }
                 if from == &vec!["docs".to_string(), "a.txt".to_string()]
                     && to == &vec!["elsewhere".to_string(), "a.txt".to_string()]
         )),
@@ -586,6 +596,7 @@ fn local_dir_move_moves_whole_subtree() {
         Op::RenameRemote {
             from: vec!["docs".to_string()],
             to: vec!["renamed".to_string()],
+            expect_uid: "d1".into(),
         }
     );
     assert!(
@@ -694,5 +705,210 @@ fn colliding_move_targets_are_claimed_once() {
         ops.iter()
             .any(|o| matches!(o, Op::TrashRemote { rel, .. } if rel == &vec!["b.txt".to_string()])),
         "the other source falls back to trash: {ops:?}"
+    );
+}
+
+// ---------- audit fixes: incomplete scans, directory mtimes, parsing, skipped ----------
+
+#[test]
+fn incomplete_scan_with_locally_new_file_plans_nothing() {
+    let ops = InputBuilder::new()
+        .incomplete()
+        .local(&["new.txt"], lstat(false, 5, 1000))
+        .local(&["docs"], lstat(true, 0, 10))
+        .go();
+    assert!(ops.is_empty(), "incomplete scan must not upload: {ops:?}");
+}
+
+#[test]
+fn incomplete_scan_still_downloads_remote_present_nodes() {
+    let ops = InputBuilder::new()
+        .incomplete()
+        .remote(&["docs"], rstat("d1", true, 0, ""))
+        .remote(
+            &["docs", "a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .go();
+    assert_eq!(
+        ops,
+        vec![
+            Op::CreateLocalDir {
+                rel: vec!["docs".into()],
+            },
+            Op::DownloadFile {
+                rel: vec!["docs".into(), "a.txt".into()],
+                expected_local: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn incomplete_scan_never_plans_uploads_or_conflicts_from_baseline() {
+    let ops = InputBuilder::new()
+        .incomplete()
+        .base(
+            &["a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .local(&["a.txt"], lstat(false, 9, 2000))
+        .go();
+    assert!(
+        ops.is_empty(),
+        "incomplete scan must not upload edits: {ops:?}"
+    );
+}
+
+#[test]
+fn adding_child_to_synced_folder_uploads_child_only() {
+    let ops = InputBuilder::new()
+        .base(&["docs"], lstat(true, 0, 10), rstat("d1", true, 0, ""))
+        .local(&["docs"], lstat(true, 0, 999))
+        .local(&["docs", "new.txt"], lstat(false, 5, 1000))
+        .remote(&["docs"], rstat("d1", true, 0, ""))
+        .go();
+    assert_eq!(
+        ops,
+        vec![Op::UploadFile {
+            rel: vec!["docs".into(), "new.txt".into()],
+        }],
+        "directory mtime change must not upload the folder: {ops:?}"
+    );
+}
+
+#[test]
+fn remote_dir_rename_detected_when_local_dir_mtime_changed() {
+    let ops = InputBuilder::new()
+        .base(&["docs"], lstat(true, 0, 10), rstat("d1", true, 0, ""))
+        .base(
+            &["docs", "a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .local(&["docs"], lstat(true, 0, 99))
+        .local(&["docs", "a.txt"], lstat(false, 5, 1000))
+        .remote(&["renamed"], rstat("d1", true, 0, ""))
+        .remote(
+            &["renamed", "a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .go();
+    assert_eq!(
+        ops,
+        vec![Op::MoveLocal {
+            from: vec!["docs".into()],
+            to: vec!["renamed".into()],
+            expected_local: Some(lstat(true, 0, 99)),
+        }],
+        "dir mtime change must not hide a remote dir move: {ops:?}"
+    );
+}
+
+#[test]
+fn parse_iso_fingerprint_mtime() {
+    assert_eq!(
+        parse_mtime_ms("5:2026-01-01T00:00:00.000Z"),
+        Some(1_767_225_600_000)
+    );
+    assert_eq!(
+        parse_mtime_ms("5:2026-01-01T00:00:00Z"),
+        Some(1_767_225_600_000)
+    );
+}
+
+#[test]
+fn classify_initial_pair_uses_same_remote_mtime() {
+    let l = lstat(false, 5, 1_767_225_600_000);
+    let same = rstat("u1", false, 5, "2026-01-01T00:00:00.000Z");
+    assert_eq!(classify(None, Some(&l), Some(&same)), Case::Same);
+
+    let other = rstat("u1", false, 5, "2026-02-02T00:00:00.000Z");
+    assert_eq!(classify(None, Some(&l), Some(&other)), Case::BothChanged);
+}
+
+#[test]
+fn remote_dir_uid_change_with_local_dir_present_plans_child_ops_only() {
+    let ops = InputBuilder::new()
+        .base(&["docs"], lstat(true, 0, 10), rstat("d1", true, 0, ""))
+        .base(
+            &["docs", "a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .local(&["docs"], lstat(true, 0, 10))
+        .local(&["docs", "a.txt"], lstat(false, 5, 1000))
+        .remote(&["docs"], rstat("d2", true, 0, ""))
+        .remote(
+            &["docs", "a.txt"],
+            rstat("u2", false, 9, "2026-03-03T00:00:00.000Z"),
+        )
+        .go();
+    assert_eq!(
+        ops,
+        vec![Op::DownloadFile {
+            rel: vec!["docs".into(), "a.txt".into()],
+            expected_local: Some(lstat(false, 5, 1000)),
+        }],
+        "no DownloadFile on the existing local directory itself: {ops:?}"
+    );
+}
+
+#[test]
+fn remote_dir_with_local_dir_missing_plans_create_dir_and_child_downloads() {
+    let ops = InputBuilder::new()
+        .remote(&["docs"], rstat("d1", true, 0, ""))
+        .remote(
+            &["docs", "a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .go();
+    assert_eq!(
+        ops,
+        vec![
+            Op::CreateLocalDir {
+                rel: vec!["docs".into()],
+            },
+            Op::DownloadFile {
+                rel: vec!["docs".into(), "a.txt".into()],
+                expected_local: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn skipped_local_path_is_not_a_deletion() {
+    let ops = InputBuilder::new()
+        .base(
+            &["a.txt"],
+            lstat(false, 5, 1000),
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .remote(
+            &["a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .skip(&["a.txt"])
+        .go();
+    assert!(
+        ops.is_empty(),
+        "skipped entry must not trash remote: {ops:?}"
+    );
+}
+
+#[test]
+fn skipped_local_entry_is_not_overwritten_by_remote_new() {
+    let ops = InputBuilder::new()
+        .remote(
+            &["a.txt"],
+            rstat("u1", false, 5, "2026-01-01T00:00:00.000Z"),
+        )
+        .skip(&["a.txt"])
+        .go();
+    assert!(
+        ops.is_empty(),
+        "skipped entry must not be downloaded over: {ops:?}"
     );
 }

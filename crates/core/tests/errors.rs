@@ -35,6 +35,35 @@ fn classifies_known_texts() {
 }
 
 #[test]
+fn paths_do_not_override_not_found() {
+    assert_eq!(
+        classify("Node not found: /my-files/keyring"),
+        CliErrorKind::NotFound
+    );
+    assert_eq!(
+        classify("Node not found: /my-files/quota"),
+        CliErrorKind::NotFound
+    );
+    assert_eq!(
+        classify("No such node: /my-files/quota/IMG_401.jpg"),
+        CliErrorKind::NotFound
+    );
+    assert_eq!(
+        classify("Node not found: /my-files/IMG_401.jpg"),
+        CliErrorKind::NotFound
+    );
+}
+
+#[test]
+fn phrase_needles_match_whole_words_only() {
+    assert_eq!(classify("Storage quota exceeded"), CliErrorKind::Quota);
+    assert_eq!(classify("error in quotafile.txt"), CliErrorKind::Generic);
+    assert_eq!(classify("request was throttled"), CliErrorKind::Throttled);
+    assert_eq!(classify("rate limited by server"), CliErrorKind::Throttled);
+    assert_eq!(classify("got 429"), CliErrorKind::Throttled);
+}
+
+#[test]
 fn status_codes_match_only_standalone_tokens() {
     assert_eq!(
         classify("Node not found: /my-files/IMG_401.jpg"),

@@ -152,13 +152,38 @@ pub fn nodes(v: &Value) -> Result<Vec<RemoteNode>> {
     }
 }
 
+/// Counter keys that identify a transfer summary object.
+const SUMMARY_KEYS: &[&str] = &[
+    "transferredItems",
+    "transferred",
+    "skippedItems",
+    "skipped",
+    "skips",
+    "failedItems",
+    "failedCount",
+    "failures",
+];
+
+fn has_summary_field(v: &Value) -> bool {
+    v.is_object() && SUMMARY_KEYS.iter().any(|k| v.get(*k).is_some())
+}
+
 /// Parse an upload/download summary. Counter fields may sit at the top
-/// level or under `counters`/`summary`.
+/// level or under `counters`/`summary`. The summary context must be an
+/// object with at least one recognized counter field; anything else
+/// (progress lines wrapped as an array, `{}`, a changed schema) is a
+/// schema error instead of an empty successful transfer.
 pub fn transfer_summary(v: &Value) -> Result<TransferSummary> {
     let ctx: &Value = match pick_path(v, &["counters"]).or_else(|| pick_path(v, &["summary"])) {
         Some(c) if c.is_object() => c,
         _ => v,
     };
+    if !has_summary_field(ctx) {
+        return Err(Error::Schema(format!(
+            "transfer summary must be an object with a recognized counter field, got {}",
+            kind_name(v)
+        )));
+    }
 
     let mut summary = TransferSummary {
         operation: match opt_str(v, &["operation"]).as_deref() {

@@ -65,8 +65,11 @@ pub fn create_folder(parent: &RemotePath, name: &str) -> Vec<OsString> {
         "filesystem".into(),
         "create-folder".into(),
         cli_path(parent).into(),
-        name.into(),
         "--json".into(),
+        // `--` stops option parsing so a name starting with `-` (for
+        // example `-archive`) is not read as a CLI flag.
+        "--".into(),
+        name.into(),
     ]
 }
 
@@ -121,8 +124,11 @@ pub fn rename(path: &RemotePath, new_name: &str) -> Vec<OsString> {
         "filesystem".into(),
         "rename".into(),
         cli_path(path).into(),
-        new_name.into(),
         "--json".into(),
+        // `--` stops option parsing so a name starting with `-` (for
+        // example `-archive`) is not read as a CLI flag.
+        "--".into(),
+        new_name.into(),
     ]
 }
 

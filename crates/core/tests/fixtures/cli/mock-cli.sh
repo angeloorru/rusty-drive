@@ -44,6 +44,24 @@ case "${RD_MOCK_SCENARIO:-ok}" in
   trash-partial)
     echo '[{"uid":"n1","ok":true},{"uid":"n2","ok":false}]'
     exit 0 ;;
+  login-huge-line)
+    head -c 200000 /dev/zero | tr '\0' 'x'
+    exit 0 ;;
+  login-auth-error)
+    echo 'You need to login first' >&2
+    head -c 1000 /dev/zero | tr '\0' 'x' >&2
+    exit 1 ;;
+  orphan-pipe)
+    # Exit quickly but leave a helper holding stdout/stderr open.
+    sleep 2 &
+    echo '{"uid":"n1","type":"folder","name":"my-files"}'
+    exit 0 ;;
+  create-wrapped)
+    echo '{"created":{"uid":"n9","type":"folder","name":"docs"}}'
+    exit 0 ;;
+  create-direct-folder-field)
+    echo '{"uid":"n3","type":"folder","name":"docs","folder":{"isImported":false}}'
+    exit 0 ;;
   # Argv-aware mock for app-level tests: behaves like a real CLI enough
   # for initialize()/login/sync. RD_MOCK_VERSION selects the reported
   # version, RD_MOCK_AUTH=error makes the liveness probe unauthenticated.

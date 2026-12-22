@@ -4,12 +4,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::Sender;
 use rusty_drive_core::{CliErrorKind, DriveCli, SubprocessCli};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use tracing::{debug, error};
 
 use super::Internal;
+
+/// Overall login deadline: the user has this long to finish in the browser.
+const LOGIN_DEADLINE: Duration = Duration::from_secs(300);
+/// How often the liveness probe runs while waiting for sign-in.
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
+/// Grace period after liveness succeeds so the CLI can finish writing the
+/// session before its login process is cancelled.
+const SESSION_GRACE: Duration = Duration::from_secs(3);
 
 /// Progress messages from the login task to the service actor. Every
 /// message carries the attempt generation so stale tasks are ignored.
@@ -47,10 +55,10 @@ pub(super) async fn login_task(
     id: u64,
     mut attempt: rusty_drive_core::login::LoginAttempt,
     liveness_cli: Arc<SubprocessCli>,
-    internal: Sender<Internal>,
+    internal: UnboundedSender<Internal>,
     mut cancel: watch::Receiver<bool>,
 ) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let deadline = tokio::time::Instant::now() + LOGIN_DEADLINE;
 
     let first = tokio::select! {
         res = attempt.wait_for_sign_in_url() => FirstStep::Url(res),
@@ -85,10 +93,10 @@ pub(super) async fn login_task(
         }
     }
 
-    // Poll liveness every 2 s. Also watch the child exit and the deadline.
+    // Poll liveness periodically. Also watch the child exit and the deadline.
     loop {
         let cancelled = tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(2)) => false,
+            _ = tokio::time::sleep(LIVENESS_INTERVAL) => false,
             _ = cancel.changed() => true,
             _ = tokio::time::sleep_until(deadline) => {
                 attempt.cancel();
@@ -130,7 +138,7 @@ pub(super) async fn login_task(
                 // Give the CLI a moment to finish writing the session
                 // before cancelling its login process.
                 let cancelled = tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(3)) => false,
+                    _ = tokio::time::sleep(SESSION_GRACE) => false,
                     _ = cancel.changed() => true,
                 };
                 if cancelled {

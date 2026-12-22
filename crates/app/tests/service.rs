@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, unbounded};
 use rusty_drive::service::Internal;
 use rusty_drive::service::sync::{
-    ACTIVE_INTERVAL, IDLE_INTERVAL, IDLE_MAX_INTERVAL, OFFLINE_INTERVAL, SETTLE_INTERVAL,
-    SyncUpdate, next_idle_interval, pass_outcome, pass_start_update, sync_loop,
+    ACTIVE_INTERVAL, Hint, IDLE_INTERVAL, IDLE_MAX_INTERVAL, OFFLINE_INTERVAL, SETTLE_INTERVAL,
+    SyncUpdate, next_idle_interval, pass_outcome, pass_start_update, sync_loop, user_facing_error,
 };
 use rusty_drive::service::*;
 use rusty_drive::settings::Settings;
@@ -46,11 +46,15 @@ fn pass_outcome_maps_offline_and_error() {
     });
     let (delay, update) = pass_outcome(Err(offline_err), IDLE_INTERVAL);
     assert_eq!(update.status, SyncStatus::Offline);
-    assert_eq!(delay, OFFLINE_INTERVAL);
+    assert_eq!(delay, Some(OFFLINE_INTERVAL));
+    assert_eq!(
+        update.detail.as_deref(),
+        Some("Offline, will retry automatically")
+    );
 
     let (delay, update) = pass_outcome(Ok(Outcome::Offline), IDLE_INTERVAL);
     assert_eq!(update.status, SyncStatus::Offline);
-    assert_eq!(delay, OFFLINE_INTERVAL);
+    assert_eq!(delay, Some(OFFLINE_INTERVAL));
 
     // A blackholed network hangs until the command timeout: offline too.
     let (_, update) = pass_outcome(
@@ -66,7 +70,50 @@ fn pass_outcome_maps_offline_and_error() {
         IDLE_INTERVAL,
     );
     assert_eq!(update.status, SyncStatus::Error);
-    assert_eq!(delay, ACTIVE_INTERVAL);
+    assert_eq!(delay, Some(ACTIVE_INTERVAL));
+    assert_eq!(
+        update.detail.as_deref(),
+        Some("Sync error, retrying automatically"),
+        "raw internal errors are not shown"
+    );
+
+    // A missing local folder pauses the loop (no timer retries).
+    let (delay, update) = pass_outcome(
+        Err(rusty_drive_sync::Error::LocalRootMissing),
+        IDLE_INTERVAL,
+    );
+    assert_eq!(delay, None);
+    assert_eq!(update.status, SyncStatus::Paused);
+    assert!(!update.emptied);
+    assert_eq!(
+        update.detail.as_deref(),
+        Some("Local folder is missing. Recreate it to resume.")
+    );
+
+    // An emptied local folder pauses with the emptied flag and a gentle retry.
+    let (delay, update) = pass_outcome(Ok(Outcome::LocalEmptied), IDLE_INTERVAL);
+    assert_eq!(delay, Some(ACTIVE_INTERVAL));
+    assert_eq!(update.status, SyncStatus::Paused);
+    assert!(update.emptied);
+    assert_eq!(
+        update.detail.as_deref(),
+        Some("Local folder is empty: restore from cloud or confirm deletion")
+    );
+
+    // A failed CLI launch flags cli_missing and uses a friendly message.
+    let (delay, update) = pass_outcome(
+        Err(rusty_drive_sync::Error::Core(
+            rusty_drive_core::Error::Launch(std::io::Error::other("gone")),
+        )),
+        IDLE_INTERVAL,
+    );
+    assert_eq!(delay, Some(ACTIVE_INTERVAL));
+    assert_eq!(update.status, SyncStatus::Error);
+    assert!(update.cli_missing);
+    assert_eq!(
+        update.detail.as_deref(),
+        Some("The command-line client could not be started.")
+    );
 
     let (delay, update) = pass_outcome(
         Ok(Outcome::Idle {
@@ -81,7 +128,7 @@ fn pass_outcome_maps_offline_and_error() {
         Some(rusty_drive::uistate::UP_TO_DATE_DETAIL)
     );
     assert!(update.settled);
-    assert_eq!(delay, IDLE_INTERVAL);
+    assert_eq!(delay, Some(IDLE_INTERVAL));
 
     // A potential remote deletion asks for a quick re-scan.
     let (delay, update) = pass_outcome(
@@ -92,7 +139,11 @@ fn pass_outcome_maps_offline_and_error() {
         IDLE_INTERVAL,
     );
     assert_eq!(update.status, SyncStatus::Running);
-    assert_eq!(delay, SETTLE_INTERVAL, "confirmation scans run quickly");
+    assert_eq!(
+        delay,
+        Some(SETTLE_INTERVAL),
+        "confirmation scans run quickly"
+    );
 
     // An incomplete scan warns instead of claiming up to date.
     let (delay, update) = pass_outcome(
@@ -104,7 +155,7 @@ fn pass_outcome_maps_offline_and_error() {
     );
     assert_eq!(update.status, SyncStatus::Warning);
     assert!(!update.settled);
-    assert_eq!(delay, ACTIVE_INTERVAL, "incomplete scans retry soon");
+    assert_eq!(delay, Some(ACTIVE_INTERVAL), "incomplete scans retry soon");
 
     // Remote-only settled batch: no confirm pass, tray settles now.
     let (delay, update) = pass_outcome(
@@ -118,7 +169,7 @@ fn pass_outcome_maps_offline_and_error() {
     assert_eq!(update.status, SyncStatus::Running);
     assert_eq!(update.detail.as_deref(), Some("Applied 2 operations"));
     assert!(update.settled, "verified batch reports settled");
-    assert_eq!(delay, IDLE_INTERVAL, "no confirm pass needed");
+    assert_eq!(delay, Some(IDLE_INTERVAL), "no confirm pass needed");
 
     // Local-write batch (even settled): confirm pass still runs.
     let (delay, update) = pass_outcome(
@@ -130,7 +181,7 @@ fn pass_outcome_maps_offline_and_error() {
         IDLE_INTERVAL,
     );
     assert!(!update.settled);
-    assert_eq!(delay, SETTLE_INTERVAL);
+    assert_eq!(delay, Some(SETTLE_INTERVAL));
 
     // Unverified batch: retry soon.
     let (delay, update) = pass_outcome(
@@ -142,7 +193,48 @@ fn pass_outcome_maps_offline_and_error() {
         IDLE_INTERVAL,
     );
     assert!(!update.settled);
-    assert_eq!(delay, SETTLE_INTERVAL);
+    assert_eq!(delay, Some(SETTLE_INTERVAL));
+}
+
+#[test]
+fn user_facing_error_maps_known_variants() {
+    use rusty_drive_core::{CliErrorKind, Error as CoreError};
+    use rusty_drive_sync::Error as SyncError;
+    let cli_failed = |kind| {
+        SyncError::Core(CoreError::CliFailed {
+            code: Some(1),
+            kind,
+            stderr: "raw internal detail".into(),
+        })
+    };
+    assert_eq!(
+        user_facing_error(&SyncError::LocalRootMissing),
+        "Local folder is missing. Recreate it to resume."
+    );
+    assert!(user_facing_error(&SyncError::Conflict("x".into())).contains("Conflicting"));
+    assert!(user_facing_error(&SyncError::Io(std::io::Error::other("denied"))).contains("files"));
+    assert_eq!(
+        user_facing_error(&cli_failed(CliErrorKind::Offline)),
+        "Offline, will retry automatically"
+    );
+    assert!(user_facing_error(&cli_failed(CliErrorKind::NotAuthenticated)).contains("Sign-in"));
+    assert!(user_facing_error(&cli_failed(CliErrorKind::Throttled)).contains("busy"));
+    assert!(user_facing_error(&cli_failed(CliErrorKind::Quota)).contains("quota"));
+    assert!(user_facing_error(&cli_failed(CliErrorKind::NotFound)).contains("could not be found"));
+    let generic = user_facing_error(&SyncError::Other("secret stack trace".into()));
+    assert_eq!(generic, "Sync error, retrying automatically");
+    for kind in [
+        CliErrorKind::Offline,
+        CliErrorKind::NotAuthenticated,
+        CliErrorKind::Throttled,
+        CliErrorKind::Quota,
+        CliErrorKind::NotFound,
+    ] {
+        assert!(
+            !user_facing_error(&cli_failed(kind)).contains("raw internal"),
+            "{kind:?} must not leak the raw stderr"
+        );
+    }
 }
 
 #[test]
@@ -249,16 +341,18 @@ fn service(env: &TestEnv) -> (Service, Receiver<Event>) {
     (service, evt_rx)
 }
 
-fn service_with_internal(env: &TestEnv) -> (Service, Receiver<Event>, Receiver<Internal>) {
+fn service_with_internal(
+    env: &TestEnv,
+) -> (Service, Receiver<Event>, mpsc::UnboundedReceiver<Internal>) {
     let _ = env;
     let (evt_tx, evt_rx) = unbounded::<Event>();
-    let (internal_tx, internal_rx) = unbounded::<Internal>();
+    let (internal_tx, internal_rx) = mpsc::unbounded_channel::<Internal>();
     (Service::new(evt_tx, internal_tx), evt_rx, internal_rx)
 }
 
 /// Route queued internal messages through the actor, like the run loop
 /// does, for tests that drive `Service` directly.
-async fn pump_internal(service: &mut Service, rx: &Receiver<Internal>) {
+async fn pump_internal(service: &mut Service, rx: &mut mpsc::UnboundedReceiver<Internal>) {
     while let Ok(msg) = rx.try_recv() {
         service.apply_internal(msg).await;
     }
@@ -267,10 +361,30 @@ async fn pump_internal(service: &mut Service, rx: &Receiver<Internal>) {
 fn last_state(evt_rx: &Receiver<Event>) -> UiState {
     let mut last = None;
     for ev in evt_rx.try_iter() {
-        let Event::StateChanged(s) = ev;
-        last = Some(s);
+        if let Event::StateChanged(s) = ev {
+            last = Some(s);
+        }
     }
     last.expect("state published")
+}
+
+fn drain_states(evt_rx: &Receiver<Event>) -> Vec<UiState> {
+    evt_rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            Event::StateChanged(s) => Some(s),
+            Event::ShutdownComplete => None,
+        })
+        .collect()
+}
+
+/// Write an executable shell script into `dir` and return its path.
+fn write_exec_script(dir: &std::path::Path, name: &str, content: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, content).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
 
 #[tokio::test]
@@ -283,7 +397,6 @@ async fn initialize_reaches_drive_with_mock_cli() {
         cli_path: None,
         local_root: Some(temp.path().join("root").display().to_string()),
         remote_root: Some("/my-files".into()),
-        conflict_policy: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
@@ -392,13 +505,12 @@ async fn begin_login_and_login_task_reach_drive() {
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
-        conflict_policy: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("autostart")).unwrap();
     std::fs::write(temp.path().join("autostart/rusty-drive.desktop"), b"x").unwrap();
 
-    let (mut service, evt_rx, internal_rx) = service_with_internal(&env);
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
     service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
     service.begin_login().await;
     assert!(service.state.busy);
@@ -412,10 +524,11 @@ async fn begin_login_and_login_task_reach_drive() {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut last: Option<UiState> = None;
     loop {
-        pump_internal(&mut service, &internal_rx).await;
+        pump_internal(&mut service, &mut internal_rx).await;
         for ev in evt_rx.try_iter() {
-            let Event::StateChanged(s) = ev;
-            last = Some(s);
+            if let Event::StateChanged(s) = ev {
+                last = Some(s);
+            }
         }
         if last.as_ref().is_some_and(|s| s.screen == Screen::Drive) {
             break;
@@ -461,7 +574,7 @@ async fn cancel_login_clears_busy_without_phantom_success() {
     // poll and exit the child; cancel alone must end the login flow.
     env.set("RD_MOCK_AUTH", Some(Path::new("error")));
 
-    let (mut service, evt_rx, internal_rx) = service_with_internal(&env);
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
     service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
     service.state.screen = Screen::Login;
     service.begin_login().await;
@@ -478,17 +591,19 @@ async fn cancel_login_clears_busy_without_phantom_success() {
     // publish a later Drive state.
     let deadline = std::time::Instant::now() + Duration::from_millis(2300);
     while std::time::Instant::now() < deadline {
-        pump_internal(&mut service, &internal_rx).await;
+        pump_internal(&mut service, &mut internal_rx).await;
         for ev in evt_rx.try_iter() {
-            let Event::StateChanged(s) = ev;
-            state = s;
+            if let Event::StateChanged(s) = ev {
+                state = s;
+            }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    pump_internal(&mut service, &internal_rx).await;
+    pump_internal(&mut service, &mut internal_rx).await;
     for ev in evt_rx.try_iter() {
-        let Event::StateChanged(s) = ev;
-        state = s;
+        if let Event::StateChanged(s) = ev {
+            state = s;
+        }
     }
     assert_eq!(state.screen, Screen::Login, "cancel must not reach Drive");
     assert!(!state.busy);
@@ -568,9 +683,9 @@ async fn set_pair_starts_sync_and_rejects_bad_remote() {
     svc.stop_sync_loop().await;
 
     // file:// URLs and unnormalized remote input are normalized once and
-    // the normalized values are used for state, settings, and the pair
-    // hash.
-    let local_key = local.display().to_string();
+    // the normalized (canonicalized) values are used for state, settings,
+    // and the pair hash.
+    let local_key = std::fs::canonicalize(&local).unwrap().display().to_string();
     let url = format!("file://{}", local_key);
     svc.set_pair(&url, "  /my-files/  ").await;
     assert_eq!(svc.sync.local_root.as_deref(), Some(local_key.as_str()));
@@ -659,8 +774,8 @@ async fn sync_loop_runs_passes_and_shuts_down() {
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
 
     let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
-    let (upd_tx, upd_rx) = unbounded::<Internal>();
-    let (hint_tx, hint_rx) = mpsc::unbounded_channel::<()>();
+    let (upd_tx, mut upd_rx) = mpsc::unbounded_channel::<Internal>();
+    let (hint_tx, hint_rx) = mpsc::unbounded_channel::<Hint>();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let hint_for_loop = hint_tx.clone();
     let thread = std::thread::spawn(move || {
@@ -673,18 +788,20 @@ async fn sync_loop_runs_passes_and_shuts_down() {
             temp.path().join("root"),
             RemotePath::parse("/my-files").unwrap(),
             upd_tx,
+            1,
             hint_for_loop,
             hint_rx,
             shutdown_rx,
         ));
     });
 
-    let _ = hint_tx.send(());
+    let _ = hint_tx.send(Hint::Sync);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let mut settled = false;
-        for msg in upd_rx.try_iter() {
+        while let Ok(msg) = upd_rx.try_recv() {
             if let Internal::Sync(u) = msg {
+                assert_eq!(u.generation, 1, "updates are stamped with the loop gen");
                 if u.status == SyncStatus::Running {
                     settled = true;
                 }
@@ -735,10 +852,12 @@ fn keyring_probe_decision_matrix() {
 async fn state_helpers_publish_expected_events() {
     let _lock = ENV_LOCK.lock().await;
     let (evt_tx, evt_rx) = unbounded::<Event>();
-    let (int_tx, _int_rx) = unbounded::<Internal>();
+    let (int_tx, _int_rx) = mpsc::unbounded_channel::<Internal>();
     let mut service = Service::new(evt_tx, int_tx);
 
-    service.apply_sync_update(SyncUpdate::new(SyncStatus::Running, "up to date", true));
+    service
+        .apply_sync_update(SyncUpdate::new(SyncStatus::Running, "up to date", true))
+        .await;
     assert_eq!(service.sync.status, SyncStatus::Running);
     assert!(service.sync.settled);
 
@@ -751,6 +870,11 @@ async fn state_helpers_publish_expected_events() {
     let state = last_state(&evt_rx);
     assert_eq!(state.error.as_deref(), Some("boom"));
     assert_eq!(state.sync.as_ref().map(|s| s.settled), Some(true));
+    let events: Vec<Event> = evt_rx.try_iter().collect();
+    assert!(
+        events.is_empty(),
+        "drained events are consumed, only ShutdownComplete followed the state"
+    );
 }
 
 #[tokio::test]
@@ -768,8 +892,9 @@ async fn service_actor_spawns_runs_and_shuts_down() {
         let states: Vec<UiState> = handle
             .drain()
             .into_iter()
-            .map(|ev| match ev {
-                Event::StateChanged(s) => s,
+            .filter_map(|ev| match ev {
+                Event::StateChanged(s) => Some(s),
+                Event::ShutdownComplete => None,
             })
             .collect();
         if states.iter().any(|s| s.screen == Screen::Login) {
@@ -782,9 +907,32 @@ async fn service_actor_spawns_runs_and_shuts_down() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     handle.send(Command::Shutdown);
-    // Let the actor thread finish its CLI children before the next
-    // env-mutating test starts.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait for the graceful shutdown handshake and actor exit before the
+    // next env-mutating test starts.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let events = handle.drain();
+        if events
+            .iter()
+            .any(|ev| matches!(ev, Event::ShutdownComplete))
+            || handle.disconnected()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "actor never shut down"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !handle.disconnected() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "actor thread never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -826,4 +974,640 @@ async fn set_cli_path_saves_and_reinitializes() {
         service.state.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Current)
     );
+}
+
+// ---- Finding fixes: actor login, shutdown, generations, pause/recovery ----
+
+#[tokio::test]
+async fn spawn_actor_login_progresses_through_url_and_success() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+
+    let handle = rusty_drive::service::spawn();
+    handle.send(Command::Initialize);
+    let mut saw_initial_drive = false;
+    let mut login_sent = false;
+    let mut saw_busy = false;
+    let mut saw_url = false;
+    let mut saw_final_drive = false;
+    let deadline_init = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline_login = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        for ev in handle.drain() {
+            if let Event::StateChanged(s) = ev {
+                if !login_sent {
+                    if s.screen == Screen::Drive && !s.busy {
+                        saw_initial_drive = true;
+                    }
+                } else {
+                    if s.busy {
+                        saw_busy = true;
+                    }
+                    if s.login_url.is_some() {
+                        saw_url = true;
+                    }
+                    if saw_url && s.screen == Screen::Drive && !s.busy && s.login_url.is_none() {
+                        saw_final_drive = true;
+                    }
+                }
+            }
+        }
+        if !login_sent && saw_initial_drive {
+            login_sent = true;
+            handle.send(Command::BeginLogin);
+            continue;
+        }
+        if login_sent && saw_final_drive {
+            break;
+        }
+        let deadline = if login_sent {
+            deadline_login
+        } else {
+            deadline_init
+        };
+        assert!(
+            std::time::Instant::now() < deadline,
+            "actor login stalled: initial={saw_initial_drive} busy={saw_busy} url={saw_url} final={saw_final_drive}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(saw_busy, "BeginLogin publishes busy");
+    assert!(saw_url, "the sign-in URL reached the UI");
+
+    // Graceful shutdown: ShutdownComplete, then the actor thread exits.
+    handle.send(Command::Shutdown);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut complete = false;
+    while !handle.disconnected() {
+        if handle
+            .drain()
+            .iter()
+            .any(|ev| matches!(ev, Event::ShutdownComplete))
+        {
+            complete = true;
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no ShutdownComplete event"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if !complete {
+        complete = handle
+            .drain()
+            .iter()
+            .any(|ev| matches!(ev, Event::ShutdownComplete));
+    }
+    assert!(complete, "ShutdownComplete event delivered");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !handle.disconnected() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "actor thread never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(env);
+}
+
+#[tokio::test]
+async fn shutdown_cancels_inflight_login_and_sends_complete() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("error")));
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.state.screen = Screen::Login;
+    service.begin_login().await;
+    assert!(service.login_cancel.is_some());
+    let generation = service.login_gen;
+    assert!(!service.handle(Command::Shutdown).await);
+    assert!(service.login_cancel.is_none(), "in-flight login cancelled");
+    assert_eq!(service.login_gen, generation + 1);
+    let events: Vec<Event> = evt_rx.try_iter().collect();
+    assert!(
+        matches!(events.last(), Some(Event::ShutdownComplete)),
+        "ShutdownComplete event is last: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn stale_sync_updates_are_dropped_by_generation() {
+    let _lock = ENV_LOCK.lock().await;
+    let (evt_tx, evt_rx) = unbounded::<Event>();
+    let (int_tx, _int_rx) = mpsc::unbounded_channel::<Internal>();
+    let mut service = Service::new(evt_tx, int_tx);
+    service.sync_gen = 5;
+    service.sync.status = SyncStatus::Running;
+    service.sync.last_result = Some("fresh".into());
+
+    let mut stale = SyncUpdate::new(SyncStatus::Error, "stale error", false);
+    stale.generation = 4;
+    service.apply_sync_update(stale).await;
+    assert_eq!(service.sync.status, SyncStatus::Running);
+    assert_eq!(service.sync.last_result.as_deref(), Some("fresh"));
+    assert!(
+        evt_rx.try_iter().next().is_none(),
+        "stale update must not be published"
+    );
+
+    let mut fresh = SyncUpdate::new(SyncStatus::Running, "current", true);
+    fresh.generation = 5;
+    service.apply_sync_update(fresh).await;
+    assert_eq!(service.sync.last_result.as_deref(), Some("current"));
+    assert!(service.sync.settled);
+    let state = last_state(&evt_rx);
+    assert_eq!(
+        state.sync.as_ref().and_then(|s| s.last_result.as_deref()),
+        Some("current")
+    );
+}
+
+#[tokio::test]
+async fn stop_sync_loop_resets_state_and_keeps_autostart() {
+    let _lock = ENV_LOCK.lock().await;
+    let (evt_tx, _evt_rx) = unbounded::<Event>();
+    let (int_tx, _int_rx) = mpsc::unbounded_channel::<Internal>();
+    let mut service = Service::new(evt_tx, int_tx);
+    service.sync = rusty_drive::uistate::SyncState {
+        status: SyncStatus::Running,
+        local_root: Some("/tmp/root".into()),
+        remote_root: Some("/my-files".into()),
+        last_result: Some("old".into()),
+        settled: true,
+        autostart: true,
+        ..Default::default()
+    };
+    service.stop_sync_loop().await;
+    assert_eq!(service.sync.status, SyncStatus::Unconfigured);
+    assert_eq!(service.sync.local_root, None);
+    assert_eq!(service.sync.last_result, None);
+    assert!(!service.sync.settled);
+    assert!(
+        service.sync.autostart,
+        "autostart probe result carried over"
+    );
+}
+
+#[tokio::test]
+async fn set_pair_failure_after_stop_resets_sync_state() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    // Make the XDG state directory unusable so reset_pair_state fails
+    // after the old loop was stopped.
+    std::fs::write(temp.path().join("rusty-drive"), b"not a dir").unwrap();
+
+    let (mut svc, evt_rx) = service(&env);
+    svc.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    svc.sync = rusty_drive::uistate::SyncState {
+        status: SyncStatus::Running,
+        autostart: true,
+        ..Default::default()
+    };
+    let local = temp.path().join("root");
+    svc.set_pair(&local.display().to_string(), "/my-files")
+        .await;
+    assert!(!svc.state.pair_busy);
+    assert_eq!(svc.sync.status, SyncStatus::Unconfigured);
+    assert!(svc.sync.autostart);
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("state directory")),
+        "failure published: {state:?}"
+    );
+    assert!(!state.pair_busy);
+    assert_eq!(
+        state.sync.as_ref().map(|s| s.status),
+        Some(SyncStatus::Unconfigured),
+        "stale Running must not survive a failed set_pair"
+    );
+    assert_eq!(state.sync.as_ref().map(|s| s.autostart), Some(true));
+}
+
+#[tokio::test]
+async fn loop_init_failure_clears_hints_and_sync_now_noops() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    // Block the state dir so the loop exits during init.
+    std::fs::write(temp.path().join("rusty-drive"), b"not a dir").unwrap();
+
+    let (mut svc, evt_rx, mut internal_rx) = service_with_internal(&env);
+    let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    svc.start_sync_loop(cli, &local.display().to_string(), "/my-files")
+        .await;
+    assert!(svc.sync_hints.is_some());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        pump_internal(&mut svc, &mut internal_rx).await;
+        if svc.sync_hints.is_none() && svc.sync.status == SyncStatus::Error {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "loop exit not observed: hints={} status={:?}",
+            svc.sync_hints.is_some(),
+            svc.sync.status
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(svc.sync_loop.is_none());
+    assert!(
+        svc.sync
+            .last_result
+            .as_deref()
+            .is_some_and(|d| d.contains("state directory")),
+        "init failure surfaced: {:?}",
+        svc.sync.last_result
+    );
+    // Sync now is a logged no-op instead of pretending to sync.
+    assert!(svc.handle(Command::SyncNow).await);
+    let states = drain_states(&evt_rx);
+    assert!(states.iter().any(|s| {
+        s.sync
+            .as_ref()
+            .is_some_and(|s| s.status == SyncStatus::Error)
+    }));
+}
+
+#[tokio::test]
+async fn recovery_commands_forward_hints_and_clear_emptied() {
+    let _lock = ENV_LOCK.lock().await;
+    let (evt_tx, evt_rx) = unbounded::<Event>();
+    let (int_tx, _int_rx) = mpsc::unbounded_channel::<Internal>();
+    let mut service = Service::new(evt_tx, int_tx);
+    service.sync.status = SyncStatus::Paused;
+    service.sync.emptied = true;
+
+    // No loop running: recovery actions are no-ops.
+    assert!(service.handle(Command::RestoreFromCloud).await);
+    assert!(service.sync.emptied, "no loop: flag untouched");
+    assert!(service.handle(Command::ConfirmLocalDeletion).await);
+
+    let (hint_tx, mut hint_rx) = mpsc::unbounded_channel::<Hint>();
+    service.sync_hints = Some(hint_tx);
+    service.state.sync = Some(service.sync.clone());
+    service.handle(Command::RestoreFromCloud).await;
+    assert_eq!(hint_rx.try_recv().unwrap(), Hint::RestoreFromCloud);
+    assert!(!service.sync.emptied, "restore clears emptied");
+    let state = last_state(&evt_rx);
+    assert_eq!(state.sync.as_ref().map(|s| s.emptied), Some(false));
+
+    service.sync.emptied = true;
+    service.handle(Command::ConfirmLocalDeletion).await;
+    assert_eq!(hint_rx.try_recv().unwrap(), Hint::ConfirmLocalDeletion);
+    assert!(!service.sync.emptied, "confirm clears emptied");
+
+    service.handle(Command::SyncNow).await;
+    assert_eq!(hint_rx.try_recv().unwrap(), Hint::Sync);
+}
+
+#[tokio::test]
+async fn missing_local_root_pauses_and_recreating_it_resumes() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let root = temp.path().join("SyncRoot");
+    assert!(!root.exists());
+
+    let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
+    let (upd_tx, mut upd_rx) = mpsc::unbounded_channel::<Internal>();
+    let (hint_tx, hint_rx) = mpsc::unbounded_channel::<Hint>();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let hint_for_loop = hint_tx.clone();
+    let root_for_thread = root.clone();
+    let thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(sync_loop(
+            cli,
+            root_for_thread,
+            RemotePath::parse("/my-files").unwrap(),
+            upd_tx,
+            3,
+            hint_for_loop,
+            hint_rx,
+            shutdown_rx,
+        ));
+    });
+
+    let _ = hint_tx.send(Hint::Sync);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut paused = false;
+    loop {
+        while let Ok(msg) = upd_rx.try_recv() {
+            if let Internal::Sync(u) = msg {
+                assert_eq!(u.generation, 3);
+                if u.status == SyncStatus::Paused {
+                    assert!(!u.emptied);
+                    assert_eq!(
+                        u.detail.as_deref(),
+                        Some("Local folder is missing. Recreate it to resume.")
+                    );
+                    paused = true;
+                }
+            }
+        }
+        if paused {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "loop did not pause on a missing folder"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Recreate the folder: the parent watch re-arms onto the root and
+    // sends a hint, waking the paused loop (which is not polling).
+    std::fs::create_dir_all(&root).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut resumed = false;
+    loop {
+        while let Ok(msg) = upd_rx.try_recv() {
+            if let Internal::Sync(u) = msg {
+                if u.status == SyncStatus::Running {
+                    resumed = true;
+                }
+            }
+        }
+        if resumed {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "recreated folder did not wake the paused loop"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+    drop(env);
+}
+
+#[tokio::test]
+async fn cli_missing_update_switches_to_new_path_or_screen() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    // No CLI anywhere: a launch failure shows the missing-CLI screen.
+    env.set("RD_CLI_PATH", None);
+    env.set("HOME", Some(temp.path()));
+    env.set("PATH", Some(temp.path()));
+    let (mut missing_service, evt_rx) = service(&env);
+    let mut update = SyncUpdate::new(
+        SyncStatus::Error,
+        "The command-line client could not be started.",
+        false,
+    );
+    update.cli_missing = true;
+    missing_service.apply_sync_update(update).await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::CliMissing);
+    assert_eq!(
+        state.error.as_deref(),
+        Some("The command-line client could not be started.")
+    );
+    assert!(missing_service.sync_hints.is_none());
+    assert!(missing_service.cli.is_none());
+
+    // A CLI found at a new path is adopted instead of showing the screen.
+    let old_cli = write_exec_script(temp.path(), "old-cli.sh", "#!/bin/sh\nexit 0\n");
+    let new_cli = write_exec_script(temp.path(), "new-cli.sh", "#!/bin/sh\nexit 0\n");
+    env.set("RD_CLI_PATH", Some(&new_cli));
+    let (mut service, _evt_rx) = service(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(old_cli.clone())));
+    let mut update = SyncUpdate::new(
+        SyncStatus::Error,
+        "The command-line client could not be started.",
+        false,
+    );
+    update.cli_missing = true;
+    service.apply_sync_update(update).await;
+    assert_eq!(
+        service.cli.as_ref().map(|c| c.path().to_path_buf()),
+        Some(new_cli),
+        "the newly located CLI path is adopted"
+    );
+}
+
+#[tokio::test]
+async fn set_cli_path_rejects_non_executable() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = service(&env);
+    let plain = temp.path().join("not-executable");
+    std::fs::write(&plain, b"#!/bin/sh\n").unwrap();
+    service
+        .handle(Command::SetCliPath(plain.display().to_string()))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Not an executable file:")),
+        "non-executable rejected: {state:?}"
+    );
+    assert!(
+        service.settings.cli_path.is_none(),
+        "invalid path not saved"
+    );
+
+    let dir = temp.path().join("a-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    service
+        .handle(Command::SetCliPath(format!("file://{}", dir.display())))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Not an executable file:")),
+        "directory rejected: {state:?}"
+    );
+    assert!(service.settings.cli_path.is_none());
+}
+
+#[tokio::test]
+async fn login_url_cleared_on_failure_timeout_and_cancel() {
+    let _lock = ENV_LOCK.lock().await;
+    let (evt_tx, _evt_rx) = unbounded::<Event>();
+    let (int_tx, _int_rx) = mpsc::unbounded_channel::<Internal>();
+    let mut service = Service::new(evt_tx, int_tx);
+    service.state.screen = Screen::Login;
+    service.login_gen = 7;
+
+    service.state.busy = true;
+    service.state.login_url = Some("https://account.proton.me/login".into());
+    service
+        .apply_login_event(LoginEvent::Failed {
+            id: 7,
+            message: "nope".into(),
+        })
+        .await;
+    assert!(service.state.login_url.is_none(), "Failed clears login_url");
+    assert!(!service.state.busy);
+
+    service.state.busy = true;
+    service.state.login_url = Some("https://account.proton.me/login".into());
+    service
+        .apply_login_event(LoginEvent::TimedOut { id: 7 })
+        .await;
+    assert!(
+        service.state.login_url.is_none(),
+        "TimedOut clears login_url"
+    );
+    assert!(!service.state.busy);
+
+    service.state.busy = true;
+    service.state.login_url = Some("https://account.proton.me/login".into());
+    service.cancel_login();
+    assert!(
+        service.state.login_url.is_none(),
+        "cancel_login clears login_url"
+    );
+    assert!(!service.state.busy);
+}
+
+#[tokio::test]
+async fn initialize_cancels_inflight_login() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.state.screen = Screen::Login;
+    service.begin_login().await;
+    assert!(service.login_cancel.is_some());
+    let generation = service.login_gen;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        pump_internal(&mut service, &mut internal_rx).await;
+        if service.state.login_url.is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "login URL never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The mock liveness probe is authenticated, so initialize() cancels
+    // the in-flight login (before its grace period elapses) and reaches
+    // the Drive screen with the login URL cleared.
+    service.initialize().await;
+    assert!(service.login_cancel.is_none(), "in-flight login cancelled");
+    assert!(service.login_gen > generation, "stale events invalidated");
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::Drive);
+    assert!(state.login_url.is_none());
+    assert!(!state.busy);
+}
+
+#[tokio::test]
+async fn initialize_offline_startup_shows_friendly_error() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    let script = write_exec_script(
+        temp.path(),
+        "offline-cli.sh",
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 'Proton Drive CLI cli-drive@0.9.0+75612299'; echo 'Proton Drive SDK js@0.22.2+75612299'; exit 0;;\n  filesystem) echo 'getaddrinfo ENOTFOUND api.proton.me' >&2; exit 1;;\n  *) exit 0;;\nesac\n",
+    );
+    env.set("RD_CLI_PATH", Some(&script));
+    let (mut service, evt_rx) = service(&env);
+    service.initialize().await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::Login);
+    assert_eq!(
+        state.error.as_deref(),
+        Some("Cannot reach the network; retry when online")
+    );
+}
+
+#[tokio::test]
+async fn set_pair_sets_pair_busy_during_cli_calls() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let wrapper = write_exec_script(
+        temp.path(),
+        "slow-cli.sh",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"filesystem\" ] && [ \"$2\" = \"info\" ]; then sleep 0.4; fi\nexec '{}' \"$@\"\n",
+            mock_cli()
+        ),
+    );
+    let (mut svc, evt_rx) = service(&env);
+    svc.cli = Some(Arc::new(SubprocessCli::new(wrapper)));
+    let local = temp.path().join("root");
+    let local_arg = local.display().to_string();
+    let task = tokio::spawn(async move {
+        svc.set_pair(&local_arg, "/my-files").await;
+        svc
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_busy = false;
+    while !saw_busy {
+        for ev in evt_rx.try_iter() {
+            if let Event::StateChanged(s) = ev {
+                if s.pair_busy {
+                    saw_busy = true;
+                }
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pair_busy was never published"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut svc = task.await.unwrap();
+    assert!(!svc.state.pair_busy);
+    let last = last_state(&evt_rx);
+    assert!(!last.pair_busy, "final publish clears pair_busy");
+    assert!(last.error.is_none(), "set_pair succeeded: {last:?}");
+    svc.stop_sync_loop().await;
+}
+
+#[tokio::test]
+async fn logout_cancels_login_and_stops_sync_before_signing_out() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.state.screen = Screen::Login;
+    service.begin_login().await;
+    assert!(service.login_cancel.is_some());
+    let generation = service.login_gen;
+    let (hint_tx, _hint_rx) = mpsc::unbounded_channel::<Hint>();
+    service.sync_hints = Some(hint_tx);
+    service.sync.status = SyncStatus::Running;
+
+    service.logout().await;
+    assert!(service.login_cancel.is_none(), "login cancelled");
+    assert!(
+        service.login_gen > generation,
+        "stale login events invalidated"
+    );
+    assert!(service.sync_hints.is_none(), "sync loop hints dropped");
+    assert_eq!(service.sync.status, SyncStatus::Unconfigured);
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::Login);
+    assert!(state.sync.is_none());
 }

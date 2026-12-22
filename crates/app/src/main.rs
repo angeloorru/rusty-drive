@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 use rusty_drive::cxxqt_object::qobject::QObject;
+use rusty_drive::instance::{InstanceLock, take_instance_lock};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -44,10 +45,14 @@ fn main() {
         None
     } else {
         match take_instance_lock() {
-            Some(lock) => Some(lock),
-            None => {
+            InstanceLock::Locked(file) => Some(file),
+            InstanceLock::Held => {
                 eprintln!("another instance of Rusty Drive is already running");
                 std::process::exit(0);
+            }
+            InstanceLock::IoError(_) => {
+                // Never block startup on the single-instance guard.
+                None
             }
         }
     };
@@ -129,34 +134,4 @@ fn main() {
         ));
     }
     app.pin_mut().exec();
-}
-
-/// Take an exclusive advisory lock in the runtime directory; `None` if
-/// another instance already holds it. The lock file handle must stay alive
-/// for the whole process.
-fn take_instance_lock() -> Option<std::fs::File> {
-    use fs4::fs_std::FileExt;
-
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let path = dir.join("rusty-drive.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .ok()?;
-    match file.try_lock_exclusive() {
-        Ok(true) => Some(file),
-        Ok(false) => {
-            tracing::debug!(path = %path.display(), "instance lock held elsewhere");
-            None
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, path = %path.display(), "instance lock failed");
-            None
-        }
-    }
 }

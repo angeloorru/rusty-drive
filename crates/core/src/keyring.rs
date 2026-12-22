@@ -4,6 +4,8 @@
 //! provider is reachable, browser login will fail with a confusing D-Bus
 //! error. The app probes first and shows a dedicated help view instead.
 
+use std::time::Duration;
+
 use tracing::debug;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,13 +18,24 @@ pub enum KeyringStatus {
 /// Well-known name of the freedesktop Secret Service.
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 
-pub async fn probe_secret_service() -> KeyringStatus {
+/// Upper bound on the whole bus probe, so a wedged session bus cannot block
+/// app startup forever.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub async fn probe_secret_service(credentials_store: Option<&str>) -> KeyringStatus {
     // An explicit credential-store override makes the keyring irrelevant
     // (the CLI would use `pass` or a file instead).
-    if std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_some() {
+    if credentials_store.is_some() || std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_some() {
         return KeyringStatus::Available;
     }
 
+    match tokio::time::timeout(PROBE_TIMEOUT, probe_bus()).await {
+        Ok(status) => status,
+        Err(_) => KeyringStatus::Unknown("keyring probe timed out".into()),
+    }
+}
+
+async fn probe_bus() -> KeyringStatus {
     let conn = match zbus::Connection::session().await {
         Ok(conn) => conn,
         Err(e) => {

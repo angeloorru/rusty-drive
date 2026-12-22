@@ -84,10 +84,12 @@ fn load_embedded_matches_files_on_disk() {
         let embedded = set.get(name).expect("embedded set has the icon");
         assert_eq!(embedded, &from_disk, "{name}: embedded matches disk");
     }
-    // Selection logic: dark variants only for offline.
+    // Selection logic: dark variants only for offline and paused.
     for (status, dark, expected) in [
         (TrayStatus::Offline, false, "Offline"),
         (TrayStatus::Offline, true, "Offline.Dark"),
+        (TrayStatus::Paused, false, "Paused"),
+        (TrayStatus::Paused, true, "Paused.Dark"),
         (TrayStatus::Synchronized, true, "Synchronized"),
         (TrayStatus::Error, false, "Error"),
         (TrayStatus::Inactive, false, "Inactive"),

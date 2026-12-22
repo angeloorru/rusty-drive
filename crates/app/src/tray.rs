@@ -12,6 +12,7 @@ pub mod notify;
 pub mod portal;
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use ksni::blocking::TrayMethods;
@@ -126,11 +127,29 @@ fn standard(label: &str, f: fn(&mut TrayState)) -> MenuItem<TrayState> {
     .into()
 }
 
+/// Update message for the background tray thread.
+#[derive(Debug)]
+enum TrayMsg {
+    Update {
+        status: Option<TrayStatus>,
+        tooltip: String,
+        dark: bool,
+    },
+}
+
+/// How long [`spawn`] waits to learn whether the tray service started.
+/// The DBus setup itself runs on the background thread; this only bounds
+/// the handshake so the Qt thread never blocks on a stuck bus.
+const TRAY_STARTUP_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Handle to the tray service. Cloned into the controller; updates are
-/// synchronous and safe to call from the Qt main thread.
+/// queued to the background tray thread and never block the Qt thread.
 #[derive(Clone)]
 pub struct TrayHandle {
-    inner: Option<ksni::blocking::Handle<TrayState>>,
+    tx: Option<Sender<TrayMsg>>,
+    /// False when the StatusNotifierItem service could not start (no
+    /// session bus or no SNI watcher); callers keep the window visible.
+    pub available: bool,
 }
 
 impl TrayHandle {
@@ -138,13 +157,11 @@ impl TrayHandle {
     /// the dark flag for the dark icon variants. No-op when the DBus
     /// service could not start.
     pub fn update(&self, status: Option<TrayStatus>, tooltip: String, dark: bool) {
-        if let Some(handle) = &self.inner {
-            handle.update(|t| {
-                if let Some(s) = status {
-                    t.status = s;
-                }
-                t.tooltip = tooltip;
-                t.dark = dark;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(TrayMsg::Update {
+                status,
+                tooltip,
+                dark,
             });
         }
     }
@@ -156,19 +173,53 @@ impl TrayHandle {
     }
 }
 
-/// Spawn the tray service and return its handle. The service runs on its
-/// own thread; a missing session bus or SNI watcher logs a warning and
-/// the returned handle no-ops.
+/// Spawn the tray service on a background thread and return its handle.
+/// The blocking ksni spawn/update calls never run on the Qt thread; a
+/// missing session bus or SNI watcher logs a warning and yields an
+/// unavailable no-op handle.
 pub fn spawn() -> TrayHandle {
-    let state = TrayState::default();
-    let inner = match state.spawn() {
-        Ok(handle) => Some(handle),
-        Err(e) => {
-            warn!(error = %e, "tray: cannot start StatusNotifierItem service");
-            None
-        }
-    };
-    TrayHandle { inner }
+    let (tx, rx) = unbounded::<TrayMsg>();
+    let (ready_tx, ready_rx) = crossbeam_channel::bounded::<bool>(1);
+    let spawned = std::thread::Builder::new()
+        .name("rd-tray".into())
+        .spawn(move || {
+            let state = TrayState::default();
+            match state.spawn() {
+                Ok(handle) => {
+                    let _ = ready_tx.send(true);
+                    while let Ok(TrayMsg::Update {
+                        status,
+                        tooltip,
+                        dark,
+                    }) = rx.recv()
+                    {
+                        handle.update(|t| {
+                            if let Some(s) = status {
+                                t.status = s;
+                            }
+                            t.tooltip = tooltip;
+                            t.dark = dark;
+                        });
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "tray: cannot start StatusNotifierItem service");
+                    let _ = ready_tx.send(false);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        warn!(error = %e, "tray: cannot spawn tray thread");
+        return TrayHandle {
+            tx: None,
+            available: false,
+        };
+    }
+    let available = ready_rx.recv_timeout(TRAY_STARTUP_TIMEOUT).unwrap_or(false);
+    TrayHandle {
+        tx: available.then_some(tx),
+        available,
+    }
 }
 
 /// Build the tray tooltip from UI state (same content as the old C++

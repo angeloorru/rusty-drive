@@ -39,6 +39,7 @@ pub struct RemoteStat {
 }
 
 impl RemoteStat {
+    #[doc(hidden)]
     pub fn from_node(node: &RemoteNode) -> Self {
         Self::from_owned_node(node.clone())
     }
@@ -102,11 +103,13 @@ pub enum Op {
     RenameRemote {
         from: RelPath,
         to: RelPath,
+        expect_uid: String,
     },
     /// Cross-parent remote move (parents are created first).
     MoveRemote {
         from: RelPath,
         to: RelPath,
+        expect_uid: String,
     },
     /// Local move following a remote move; `expected_local` is the local
     /// state observed by the scan at `from` (`None` = path must not exist).
@@ -144,8 +147,8 @@ impl fmt::Display for Op {
             Op::UploadFile { rel } => write!(f, "upload {rel:?}"),
             Op::DownloadFile { rel, .. } => write!(f, "download {rel:?}"),
             Op::DownloadAs { from, to, .. } => write!(f, "download-as {from:?} -> {to:?}"),
-            Op::RenameRemote { from, to } => write!(f, "rename-remote {from:?} -> {to:?}"),
-            Op::MoveRemote { from, to } => write!(f, "move-remote {from:?} -> {to:?}"),
+            Op::RenameRemote { from, to, .. } => write!(f, "rename-remote {from:?} -> {to:?}"),
+            Op::MoveRemote { from, to, .. } => write!(f, "move-remote {from:?} -> {to:?}"),
             Op::MoveLocal { from, to, .. } => write!(f, "move-local {from:?} -> {to:?}"),
             Op::TrashRemote { rel, .. } => write!(f, "trash-remote {rel:?}"),
             Op::TrashLocal { rel, .. } => write!(f, "trash-local {rel:?}"),

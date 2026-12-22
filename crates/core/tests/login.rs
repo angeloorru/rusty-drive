@@ -34,6 +34,19 @@ fn stderr_buffer_is_bounded_and_keeps_tail() {
     assert_eq!(small.tail(), "hello");
 }
 
+#[test]
+fn stderr_buffer_exposes_full_text_and_tail() {
+    let mut buf = StderrBuf::new(512);
+    buf.push(b"error: keyring unavailable\n");
+    buf.push(&vec![b'x'; 1500]);
+    let full = buf.full();
+    assert!(full.starts_with("error: keyring unavailable"), "{full}");
+    assert!(full.contains("keyring"));
+    let tail = buf.tail();
+    assert_eq!(tail.chars().count(), 512);
+    assert!(!tail.contains("keyring"), "{tail}");
+}
+
 #[tokio::test]
 async fn fake_attempt_behaves_completed() {
     let mut attempt = LoginAttempt::fake();

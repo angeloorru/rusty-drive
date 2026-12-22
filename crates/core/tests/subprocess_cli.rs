@@ -137,6 +137,99 @@ async fn version_parses_leniently_from_any_output() {
     assert!(v.cli.is_empty(), "mock banner has no cli-drive@ token");
 }
 
+#[tokio::test]
+async fn login_drain_keeps_pipes_flowing_after_url() {
+    let cli = mock_cli("login-flood").with_caps(1024 * 1024, 1024);
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut attempt = cli.login().await.unwrap();
+        let url = attempt.wait_for_sign_in_url().await.unwrap();
+        assert!(url.is_some());
+        // Re-arm drain repeatedly with a sleep arm, like the app does.
+        let mut rounds = 0u32;
+        loop {
+            tokio::select! {
+                _ = attempt.drain() => break,
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                    rounds += 1;
+                    assert!(rounds < 250, "drain never reached EOF");
+                }
+            }
+        }
+        attempt.wait_exit().await.unwrap()
+    })
+    .await
+    .expect("login deadlocked on a full pipe");
+    assert!(done.success);
+}
+
+#[tokio::test]
+async fn dropping_drain_future_keeps_login_child_alive() {
+    let cli = mock_cli("login-url");
+    let mut attempt = cli.login().await.unwrap();
+    let url = attempt.wait_for_sign_in_url().await.unwrap();
+    assert!(url.is_some());
+    let _ = tokio::time::timeout(Duration::from_millis(50), attempt.drain()).await;
+    assert!(
+        attempt.is_running(),
+        "dropping drain must not kill the child"
+    );
+    attempt.cancel();
+    let exit = attempt.wait_exit().await.unwrap();
+    assert!(!exit.success);
+}
+
+#[tokio::test]
+async fn login_oversized_stdout_line_is_bounded_error() {
+    let cli = mock_cli("login-huge-line").with_caps(1024, 1024);
+    let mut attempt = cli.login().await.unwrap();
+    let err = attempt.wait_for_sign_in_url().await.unwrap_err();
+    assert!(matches!(err, Error::OutputOverflow(1024)), "got: {err:?}");
+}
+
+#[tokio::test]
+async fn login_failure_classified_from_full_stderr() {
+    let cli = mock_cli("login-auth-error").with_caps(1024 * 1024, 512);
+    let attempt = cli.login().await.unwrap();
+    let exit = attempt.wait_exit().await.unwrap();
+    assert!(!exit.success);
+    assert_eq!(exit.kind, CliErrorKind::NotAuthenticated);
+    assert!(
+        !exit.stderr_tail.contains("login first"),
+        "tail should only hold the trailing bytes: {}",
+        exit.stderr_tail
+    );
+}
+
+#[tokio::test]
+async fn output_eof_grace_after_child_exit() {
+    let cli = mock_cli("orphan-pipe").with_eof_grace(Duration::from_millis(200));
+    let start = std::time::Instant::now();
+    let node = cli.info(&RemotePath::root()).await.unwrap();
+    assert_eq!(node.uid, "n1");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "waited {:?} for EOF on inherited pipes",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn create_folder_accepts_wrapper_and_direct_folder_node() {
+    let wrapped = mock_cli("create-wrapped")
+        .create_folder(&RemotePath::root(), "docs")
+        .await
+        .unwrap();
+    assert_eq!(wrapped.uid, "n9");
+
+    // A direct node with its own `folder` metadata field must not be
+    // mistaken for a wrapper.
+    let direct = mock_cli("create-direct-folder-field")
+        .create_folder(&RemotePath::root(), "docs")
+        .await
+        .unwrap();
+    assert_eq!(direct.uid, "n3");
+}
+
 // ---- argv-aware `drive` scenario: one trait method per test ----
 
 fn drive_cli() -> SubprocessCli {

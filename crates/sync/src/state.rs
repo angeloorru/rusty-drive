@@ -18,6 +18,8 @@ pub enum StateError {
     Sql(#[from] rusqlite::Error),
     #[error("state db: corrupt rel path: {0}")]
     Corrupt(String),
+    #[error("state database is from a newer version")]
+    NewerVersion,
 }
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -42,17 +44,32 @@ CREATE TABLE IF NOT EXISTS baseline (
     remote_missing INTEGER NOT NULL DEFAULT 0
 );";
 
+/// Current schema version stored in `PRAGMA user_version`.
+const SCHEMA_VERSION: i64 = 1;
+
 impl StateDb {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = rusqlite::Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn })
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
+        Self::init(conn)
     }
 
     /// Open an in-memory database (tests).
     pub fn in_memory() -> Result<Self> {
         let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        Self::init(conn)
+    }
+
+    fn init(conn: rusqlite::Connection) -> Result<Self> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(StateError::NewerVersion);
+        }
         conn.execute_batch(SCHEMA)?;
+        if version == 0 {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         Ok(Self { conn })
     }
 

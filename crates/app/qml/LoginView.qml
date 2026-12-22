@@ -62,6 +62,13 @@ Item {
             horizontalAlignment: Text.AlignHCenter
         }
 
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !!root.ui.error && !root.ui.busy
+            text: qsTr("Retry")
+            onClicked: root.appController.initialize()
+        }
+
         Text {
             visible: root.ui.cli_freshness === "outdated"
             text: qsTr("The installed command-line client %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")

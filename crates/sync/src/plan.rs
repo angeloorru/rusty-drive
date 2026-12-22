@@ -31,13 +31,20 @@ pub struct PlanInput<'a> {
     /// Complete remote scan (rel path -> stat).
     pub remote: &'a HashMap<RelPath, RemoteStat>,
     /// True when the remote scan that produced `remote` was complete.
-    /// Incomplete scans never produce deletes or moves.
+    /// Incomplete scans never produce deletes or moves (and only plan ops
+    /// derived from remote-present data).
     pub complete_scan: bool,
     pub policy: ConflictPolicy,
+    /// Local rel paths present on disk but skipped by the scanner
+    /// (symlinks, special files, temp siblings). A baseline row at one of
+    /// these paths is locally present and unchanged: never plan deletions
+    /// (or anything else) for it.
+    pub skipped: &'a HashSet<RelPath>,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Case {
+pub enum Case {
     Same,
     LocalNew,
     RemoteNew,
@@ -59,14 +66,24 @@ enum Case {
 }
 
 fn same_local(a: &LocalStat, b: &LocalStat) -> bool {
-    a.is_dir == b.is_dir && a.size == b.size && a.mtime_ms == b.mtime_ms
+    if a.is_dir != b.is_dir {
+        return false;
+    }
+    if a.is_dir {
+        // Directory mtimes change whenever a child is added/removed;
+        // child rows carry the real changes. A directory with the same
+        // type is unchanged regardless of mtime/size.
+        return true;
+    }
+    a.size == b.size && a.mtime_ms == b.mtime_ms
 }
 
 fn same_remote(a: &RemoteStat, b: &RemoteStat) -> bool {
     a.uid == b.uid && a.is_dir == b.is_dir && a.fingerprint == b.fingerprint
 }
 
-fn classify(
+#[doc(hidden)]
+pub fn classify(
     row: Option<&BaselineRow>,
     local: Option<&LocalStat>,
     remote: Option<&RemoteStat>,
@@ -78,7 +95,7 @@ fn classify(
         (None, Some(l), Some(r)) => {
             if l.is_dir != r.is_dir {
                 Case::TypeChanged
-            } else if l.is_dir || (l.size == remote_size(r) && same_remote_mtime(l, r)) {
+            } else if stats_agree(l, r) {
                 // Dirs have no comparable content at this level; files count
                 // as identical when size and mtime agree.
                 Case::Same
@@ -120,23 +137,62 @@ fn remote_size(r: &RemoteStat) -> u64 {
         .unwrap_or(0)
 }
 
+/// Oldest plausible wall-clock timestamp (2000-01-01T00:00:00Z in epoch
+/// ms). Smaller numeric values are synthetic placeholders (test clocks,
+/// missing metadata), not real modification times; treating them as
+/// unparseable makes mtime comparisons fail open instead of reporting a
+/// spurious change.
+const MIN_PLAUSIBLE_MTIME_MS: i64 = 946_684_800_000;
+
 /// Compares local mtime (epoch millis) with the remote modification time
 /// (epoch millis or ISO-8601) at second granularity. Returns true when the
 /// remote format is unparseable (we cannot claim a change).
 fn same_remote_mtime(l: &LocalStat, r: &RemoteStat) -> bool {
     match parse_mtime_ms(&r.fingerprint) {
-        Some(ms) => (l.mtime_ms / 1000) == (ms / 1000),
-        None => true,
+        Some(ms) if ms >= MIN_PLAUSIBLE_MTIME_MS => (l.mtime_ms / 1000) == (ms / 1000),
+        _ => true,
     }
 }
 
 /// The remote fingerprint's mtime part, converted to epoch milliseconds.
-fn parse_mtime_ms(fingerprint: &str) -> Option<i64> {
-    let mtime = fingerprint.split(':').nth(1)?;
+/// ISO-8601 timestamps contain ':' themselves, so only the first ':' is
+/// the size/mtime separator.
+#[doc(hidden)]
+pub fn parse_mtime_ms(fingerprint: &str) -> Option<i64> {
+    let mtime = fingerprint.split_once(':')?.1;
     if let Ok(ms) = mtime.parse::<i64>() {
         return Some(ms);
     }
     iso_to_ms(mtime)
+}
+
+/// True when the remote fingerprint carries a real, comparable
+/// modification time. Synthetic placeholder clocks fail this check so
+/// content comparisons fail open instead of inventing changes.
+fn remote_mtime_verifiable(r: &RemoteStat) -> bool {
+    matches!(
+        parse_mtime_ms(&r.fingerprint),
+        Some(ms) if ms >= MIN_PLAUSIBLE_MTIME_MS
+    )
+}
+
+/// True when a local and a remote stat agree on content: same type, and
+/// for files the same plaintext size and modification time (second
+/// granularity). Used by the planner for initial pairs and by the engine
+/// when deciding whether a post-apply pair may be baselined. When the
+/// remote fingerprint has no verifiable modification time, both are
+/// treated as agreeing (fail open).
+pub(crate) fn stats_agree(l: &LocalStat, r: &RemoteStat) -> bool {
+    if l.is_dir != r.is_dir {
+        return false;
+    }
+    if l.is_dir {
+        return true;
+    }
+    if !remote_mtime_verifiable(r) {
+        return true;
+    }
+    l.size == remote_size(r) && same_remote_mtime(l, r)
 }
 
 /// Compact ISO-8601 UTC ("2026-01-01T00:00:00.000Z", with or without ms)
@@ -213,6 +269,17 @@ fn ordered_paths<'a>(
     paths
 }
 
+/// True when `rel` (or one of its ancestors) is a locally skipped entry:
+/// the path exists on disk in a form the scanner does not sync (symlink,
+/// special file, temp sibling). Such paths are treated as locally present
+/// and unchanged, never as deletions.
+pub(crate) fn locally_skipped(rel: &RelPath, skipped: &HashSet<RelPath>) -> bool {
+    if skipped.contains(rel) {
+        return true;
+    }
+    (1..rel.len()).any(|i| skipped.contains(&rel[..i].to_vec()))
+}
+
 pub fn plan(input: &PlanInput) -> Vec<Op> {
     let mut ops = Vec::new();
     let mut moves = Vec::new();
@@ -246,14 +313,47 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
 
     // Phase A: creates and transfers.
     for &rel in &order {
-        if consumed(rel) {
+        if consumed(rel) || locally_skipped(rel, input.skipped) {
             continue;
         }
-        match classify(
+        let case = classify(
             input.baseline.get(rel),
             input.local.get(rel),
             input.remote.get(rel),
-        ) {
+        );
+        if !input.complete_scan {
+            // Incomplete remote scan: only ops derived from remote-present
+            // data are safe (creates of local dirs and downloads of known
+            // remote changes). Unseen remote data may exist, so never
+            // upload, create remotely, resolve conflicts, or delete.
+            match case {
+                Case::RemoteNew => {
+                    if input.remote[rel].is_dir {
+                        ops.push(Op::CreateLocalDir { rel: rel.clone() });
+                    } else {
+                        ops.push(Op::DownloadFile {
+                            rel: rel.clone(),
+                            expected_local: input.local.get(rel).cloned(),
+                        });
+                    }
+                }
+                // A remote directory row whose local directory exists is
+                // treated as Same (children carry the real diffs).
+                Case::RemoteChanged
+                    if !(input.remote[rel].is_dir
+                        && input.local.get(rel).is_some_and(|l| l.is_dir)) =>
+                {
+                    ops.push(Op::DownloadFile {
+                        rel: rel.clone(),
+                        expected_local: input.local.get(rel).cloned(),
+                    });
+                }
+                Case::RemoteChanged => {}
+                _ => {}
+            }
+            continue;
+        }
+        match case {
             Case::Same | Case::BothDeleted => {}
             Case::LocalNew => {
                 if input.local[rel].is_dir {
@@ -273,10 +373,16 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
                 }
             }
             Case::LocalChanged => ops.push(Op::UploadFile { rel: rel.clone() }),
-            Case::RemoteChanged => ops.push(Op::DownloadFile {
-                rel: rel.clone(),
-                expected_local: input.local.get(rel).cloned(),
-            }),
+            // Directory rows: a changed folder uid with the local folder
+            // present is treated as Same; children carry the real diffs.
+            // Never download a folder over an existing local dir.
+            Case::RemoteChanged if !input.local.get(rel).is_some_and(|l| l.is_dir) => {
+                ops.push(Op::DownloadFile {
+                    rel: rel.clone(),
+                    expected_local: input.local.get(rel).cloned(),
+                });
+            }
+            Case::RemoteChanged => {}
             Case::TypeChanged | Case::BothChanged => match input.policy {
                 ConflictPolicy::KeepBoth => {
                     let name = rel.last().cloned().unwrap_or_else(|| "item".into());
@@ -300,10 +406,15 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
                     ops.push(Op::UploadFile { rel: copy_path });
                 }
                 ConflictPolicy::LocalWins => ops.push(Op::UploadFile { rel: rel.clone() }),
-                ConflictPolicy::RemoteWins => ops.push(Op::DownloadFile {
-                    rel: rel.clone(),
-                    expected_local: input.local.get(rel).cloned(),
-                }),
+                ConflictPolicy::RemoteWins => {
+                    // Never download over an existing local directory.
+                    if !input.local.get(rel).is_some_and(|l| l.is_dir) {
+                        ops.push(Op::DownloadFile {
+                            rel: rel.clone(),
+                            expected_local: input.local.get(rel).cloned(),
+                        });
+                    }
+                }
             },
             // Remote gone, local edited: keep local (upload) unless the
             // policy says the remote wins.
@@ -331,7 +442,7 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
             .filter(|rel| input.baseline.contains_key(*rel))
             .collect();
         for &rel in baseline_order.iter().rev() {
-            if consumed(rel) {
+            if consumed(rel) || locally_skipped(rel, input.skipped) {
                 continue;
             }
             let row = &input.baseline[rel];
@@ -375,10 +486,17 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
                                 rel: rel.clone(),
                             }),
                             ConflictPolicy::KeepBoth | ConflictPolicy::RemoteWins => {
-                                ops.push(Op::DownloadFile {
-                                    rel: rel.clone(),
-                                    expected_local: None,
-                                });
+                                if r.is_dir {
+                                    // Remote folder recreated with a new
+                                    // uid: recreate the local dir, children
+                                    // are reconciled individually.
+                                    ops.push(Op::CreateLocalDir { rel: rel.clone() });
+                                } else {
+                                    ops.push(Op::DownloadFile {
+                                        rel: rel.clone(),
+                                        expected_local: None,
+                                    });
+                                }
                             }
                         }
                     }
@@ -412,6 +530,9 @@ fn detect_remote_moves(
 
     for row in rows {
         if resolved.contains_key(&row.rel) || has_resolved_ancestor(&row.rel, resolved) {
+            continue;
+        }
+        if locally_skipped(&row.rel, input.skipped) {
             continue;
         }
         let Some(new_rel) = uid_to_rel.get(row.remote.uid.as_str()) else {
@@ -486,6 +607,9 @@ fn detect_local_moves(
         if resolved.contains_key(&row.rel) || has_resolved_ancestor(&row.rel, resolved) {
             continue;
         }
+        if locally_skipped(&row.rel, input.skipped) {
+            continue;
+        }
         if row.local.is_dir {
             continue; // dir moves are handled by detect_local_dir_moves
         }
@@ -512,15 +636,18 @@ fn detect_local_moves(
         };
         let to = (*matches.pop().expect("one candidate")).clone();
         let same_parent = rel_parent(&row.rel) == rel_parent(&to);
+        let expect_uid = row.remote.uid.clone();
         moves.push(if same_parent {
             Op::RenameRemote {
                 from: row.rel.clone(),
                 to: to.clone(),
+                expect_uid,
             }
         } else {
             Op::MoveRemote {
                 from: row.rel.clone(),
                 to: to.clone(),
+                expect_uid,
             }
         });
         resolved.insert(row.rel.clone(), to);
@@ -539,7 +666,7 @@ fn detect_local_dir_moves(
     let mut missing_dirs: Vec<&RelPath> = Vec::new();
     let mut new_dirs: Vec<&RelPath> = Vec::new();
     for (rel, row) in input.baseline {
-        if !row.local.is_dir || resolved.contains_key(rel) {
+        if !row.local.is_dir || resolved.contains_key(rel) || locally_skipped(rel, input.skipped) {
             continue;
         }
         if input.local.contains_key(rel) {
@@ -565,6 +692,20 @@ fn detect_local_dir_moves(
 
     // Targets already claimed by earlier move detection cannot be reused.
     let mut used_targets: HashSet<RelPath> = resolved.values().cloned().collect();
+    // Precompute each candidate target dir's relative file set once
+    // (avoid rescanning the local tree per missing dir).
+    let target_files: HashMap<&RelPath, BTreeSet<RelPath>> = new_dirs
+        .iter()
+        .map(|to| {
+            let files: BTreeSet<RelPath> = input
+                .local
+                .iter()
+                .filter(|(p, l)| !l.is_dir && rel_under(p, to))
+                .map(|(p, _)| rel_suffix(p, to))
+                .collect();
+            (*to, files)
+        })
+        .collect();
 
     for from in missing_dirs {
         if resolved.contains_key(from) || has_resolved_ancestor(from, resolved) {
@@ -599,13 +740,7 @@ fn detect_local_dir_moves(
             if used_targets.contains(*to) {
                 continue;
             }
-            let target_files: BTreeSet<RelPath> = input
-                .local
-                .iter()
-                .filter(|(p, l)| !l.is_dir && rel_under(p, to))
-                .map(|(p, _)| rel_suffix(p, to))
-                .collect();
-            if target_files == rel_files {
+            if target_files[to] == rel_files {
                 matches.push(to);
             }
         }
@@ -620,15 +755,22 @@ fn detect_local_dir_moves(
         // Every row under the directory is consumed by this single op.
         // The baseline rewrite handles the whole subtree.
         let same_parent = rel_parent(from) == rel_parent(&to);
+        let expect_uid = input
+            .baseline
+            .get(from)
+            .map(|r| r.remote.uid.clone())
+            .unwrap_or_default();
         moves.push(if same_parent {
             Op::RenameRemote {
                 from: from.clone(),
                 to: to.clone(),
+                expect_uid,
             }
         } else {
             Op::MoveRemote {
                 from: from.clone(),
                 to: to.clone(),
+                expect_uid,
             }
         });
         resolved.insert(from.clone(), to.clone());

@@ -140,16 +140,16 @@ fn transfer_failure_message(action: &str, summary: &TransferSummary) -> crate::E
         .map(|f| f.name.as_str())
         .filter(|n| !n.is_empty())
         .collect();
+    let label = match action {
+        "upload" => "Upload",
+        "download" => "Download",
+        other => other,
+    };
     let detail = match names.len() {
-        0 => format!("{action} failed for {} item(s)", summary.failed_items),
-        1 => format!("{action} failed for '{}'", names[0]),
-        n => format!("{action} failed for '{}' and {} more", names[0], n - 1),
-    }
-    .replacen(
-        action,
-        &format!("{}{}", action[..1].to_uppercase(), &action[1..]),
-        1,
-    );
+        0 => format!("{label} failed for {} item(s)", summary.failed_items),
+        1 => format!("{label} failed for '{}'", names[0]),
+        n => format!("{label} failed for '{}' and {} more", names[0], n - 1),
+    };
     crate::Error::Other(detail)
 }
 
@@ -163,7 +163,9 @@ fn meta_matches(meta: &std::fs::Metadata, want: &LocalStat) -> bool {
         return false;
     }
     if is_dir {
-        return want.size == 0 && crate::scan::mtime_ms(meta) == want.mtime_ms;
+        // Directory mtimes change whenever a child is removed; existence
+        // and type are all that can be verified (child ops run first).
+        return true;
     }
     meta.is_file() && meta.len() == want.size && crate::scan::mtime_ms(meta) == want.mtime_ms
 }
@@ -186,9 +188,50 @@ fn check_local_state(path: &Path, expected: &Option<LocalStat>) -> crate::Result
     }
 }
 
+/// Retry a CLI call a few times with linear backoff (1 s, 2 s) when it
+/// fails with the classified `Throttled` error kind. Any other failure
+/// propagates immediately.
+async fn retry_throttled<T, F, Fut>(what: &str, mut op: F) -> crate::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = crate::Result<T>>,
+{
+    const ATTEMPTS: u32 = 3;
+    for attempt in 1..=ATTEMPTS {
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(e) if e.kind() == Some(CliErrorKind::Throttled) && attempt < ATTEMPTS => {
+                warn!(error = %e, what, attempt, "throttled; retrying");
+                tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("retry loop returns on its final attempt")
+}
+
+/// Remove leftover per-call staging directories (`op-*`) from crashed
+/// passes. Only entries matching our own naming are touched.
+pub(crate) fn cleanup_staging_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("op-") {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
 /// Ensure every folder along `rel` under `base` exists remotely. Only a
 /// `NotFound` from `info` triggers `create_folder`; other failures (offline,
-/// throttled, auth) propagate. Returns the resulting remote path.
+/// auth) propagate, and throttled calls are retried.
 pub(crate) async fn ensure_remote_dir<C: DriveCli>(
     cli: &C,
     base: &RemotePath,
@@ -199,13 +242,20 @@ pub(crate) async fn ensure_remote_dir<C: DriveCli>(
         cur = cur
             .join(seg)
             .map_err(|e| crate::Error::Path(e.to_string()))?;
-        match cli.info(&cur).await {
+        match retry_throttled("info", || async {
+            cli.info(&cur).await.map_err(Into::into)
+        })
+        .await
+        {
             Ok(_) => {}
             Err(e) if e.kind() == Some(CliErrorKind::NotFound) => {
                 let parent = cur.parent().unwrap_or_else(|| base.clone());
-                cli.create_folder(&parent, seg).await?;
+                retry_throttled("create-folder", || async {
+                    cli.create_folder(&parent, seg).await.map_err(Into::into)
+                })
+                .await?;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         }
     }
     Ok(cur)
@@ -255,26 +305,34 @@ impl<C: DriveCli> Executor<'_, C> {
     }
 
     pub async fn apply(&self, ops: &[Op]) -> crate::Result<()> {
-        self.apply_with_progress(ops, None).await
+        self.apply_with_progress(ops, None).await.0
     }
 
     /// Apply ops in order, batching same-parent uploads/downloads into one
     /// CLI call each (per-file CLI invocations are far too slow for large
-    /// initial syncs). `progress` receives the number of processed ops.
+    /// initial syncs). `progress` receives the number of applied ops so
+    /// far. Returns the result plus the ops that were fully applied before
+    /// an error (a failed batch itself is not reported as applied), so the
+    /// engine can reconcile the applied prefix.
     pub async fn apply_with_progress(
         &self,
         ops: &[Op],
         progress: Option<&crossbeam_channel::Sender<usize>>,
-    ) -> crate::Result<()> {
+    ) -> (crate::Result<()>, Vec<Op>) {
+        let mut applied: Vec<Op> = Vec::new();
         let mut done = 0usize;
         let mut idx = 0usize;
         while idx < ops.len() {
+            let start = idx;
             let op = &ops[idx];
-            match op {
+            let result = match op {
                 Op::UploadFile { rel } => {
-                    let (_, parent) = rel
-                        .split_last()
-                        .ok_or_else(|| crate::Error::Other("empty rel path".into()))?;
+                    let (_, parent) = match rel.split_last() {
+                        Some(parts) => parts,
+                        None => {
+                            return (Err(crate::Error::Other("empty rel path".into())), applied);
+                        }
+                    };
                     let mut batch: Vec<RelPath> = vec![rel.clone()];
                     idx += 1;
                     while idx < ops.len() {
@@ -287,15 +345,18 @@ impl<C: DriveCli> Executor<'_, C> {
                         }
                         break;
                     }
-                    self.apply_upload_batch(&batch).await?;
+                    self.apply_upload_batch(&batch).await
                 }
                 Op::DownloadFile {
                     rel,
                     expected_local,
                 } => {
-                    let (_, parent) = rel
-                        .split_last()
-                        .ok_or_else(|| crate::Error::Other("empty rel path".into()))?;
+                    let (_, parent) = match rel.split_last() {
+                        Some(parts) => parts,
+                        None => {
+                            return (Err(crate::Error::Other("empty rel path".into())), applied);
+                        }
+                    };
                     let mut batch: Vec<(RelPath, Option<LocalStat>)> =
                         vec![(rel.clone(), expected_local.clone())];
                     idx += 1;
@@ -313,7 +374,7 @@ impl<C: DriveCli> Executor<'_, C> {
                         }
                         break;
                     }
-                    self.apply_download_batch(&batch).await?;
+                    self.apply_download_batch(&batch).await
                 }
                 Op::TrashRemote { rel, expect_uid } => {
                     // The planner emits deletions deepest-first, so a
@@ -331,19 +392,24 @@ impl<C: DriveCli> Executor<'_, C> {
                         }
                         break;
                     }
-                    self.apply_trash_batch(&batch).await?;
+                    self.apply_trash_batch(&batch).await
                 }
                 _ => {
-                    self.apply_one(op).await?;
+                    let result = self.apply_one(op).await;
                     idx += 1;
+                    result
                 }
+            };
+            if let Err(e) = result {
+                return (Err(e), applied);
             }
-            done += 1;
+            applied.extend(ops[start..idx].iter().cloned());
+            done += idx - start;
             if let Some(tx) = progress {
                 let _ = tx.send(done);
             }
         }
-        Ok(())
+        (Ok(()), applied)
     }
 
     async fn apply_upload_batch(&self, rels: &[RelPath]) -> crate::Result<()> {
@@ -353,18 +419,21 @@ impl<C: DriveCli> Executor<'_, C> {
             .ok_or_else(|| crate::Error::Other("empty rel path".into()))?;
         let parent = self.remote_path_slice(parent)?;
         let locals: Vec<PathBuf> = rels.iter().map(|r| self.local_path(r)).collect();
-        let summary = self
-            .cli
-            .upload(
-                &locals,
-                &parent,
-                &UploadOpts {
-                    file_conflict: UploadFileStrategy::CreateNewRevision,
-                    folder_conflict: UploadFolderStrategy::Merge,
-                    skip_thumbnails: true,
-                },
-            )
-            .await?;
+        let summary = retry_throttled("upload", || async {
+            self.cli
+                .upload(
+                    &locals,
+                    &parent,
+                    &UploadOpts {
+                        file_conflict: UploadFileStrategy::CreateNewRevision,
+                        folder_conflict: UploadFolderStrategy::Merge,
+                        skip_thumbnails: true,
+                    },
+                )
+                .await
+                .map_err(Into::into)
+        })
+        .await?;
         if !summary.ok() {
             return Err(transfer_failure_message("upload", &summary));
         }
@@ -381,17 +450,20 @@ impl<C: DriveCli> Executor<'_, C> {
             .iter()
             .map(|(r, _)| self.remote_path(r))
             .collect::<crate::Result<_>>()?;
-        let summary = self
-            .cli
-            .download(
-                &remotes,
-                &staging,
-                &DownloadOpts {
-                    file_conflict: DownloadFileStrategy::Rename,
-                    folder_conflict: DownloadFolderStrategy::Merge,
-                },
-            )
-            .await?;
+        let summary = retry_throttled("download", || async {
+            self.cli
+                .download(
+                    &remotes,
+                    &staging,
+                    &DownloadOpts {
+                        file_conflict: DownloadFileStrategy::Rename,
+                        folder_conflict: DownloadFolderStrategy::Merge,
+                    },
+                )
+                .await
+                .map_err(Into::into)
+        })
+        .await?;
         if !summary.ok() {
             return Err(transfer_failure_message("download", &summary));
         }
@@ -410,28 +482,76 @@ impl<C: DriveCli> Executor<'_, C> {
         Ok(())
     }
 
-    async fn apply_trash_batch(&self, items: &[(RelPath, String)]) -> crate::Result<()> {
-        let mut paths: Vec<RemotePath> = Vec::with_capacity(items.len());
-        for (rel, expect_uid) in items {
-            let path = self.remote_path(rel)?;
-            let node = match self.cli.info(&path).await {
-                Ok(node) => node,
-                Err(e) if e.kind() == Some(CliErrorKind::NotFound) => {
-                    return Err(crate::Error::Conflict(format!(
-                        "remote node vanished before trash: {rel:?}"
-                    )));
-                }
-                Err(e) => return Err(e.into()),
-            };
-            if node.uid != *expect_uid {
+    /// Verify the remote node at `rel` still has `expect_uid` before a
+    /// destructive/mutating remote op. Returns the resolved remote path.
+    async fn verify_remote_uid(
+        &self,
+        rel: &RelPath,
+        expect_uid: &str,
+        action: &str,
+    ) -> crate::Result<RemotePath> {
+        let path = self.remote_path(rel)?;
+        let node = match retry_throttled("info", || async {
+            self.cli.info(&path).await.map_err(crate::Error::from)
+        })
+        .await
+        {
+            Ok(node) => node,
+            Err(e) if e.kind() == Some(CliErrorKind::NotFound) => {
                 return Err(crate::Error::Conflict(format!(
-                    "remote node at {rel:?} changed uid before trash (expected {expect_uid}, found {})",
-                    node.uid
+                    "remote node vanished before {action}: {rel:?}"
                 )));
             }
-            paths.push(path);
+            Err(e) => return Err(e),
+        };
+        if node.uid != expect_uid {
+            return Err(crate::Error::Conflict(format!(
+                "remote node at {rel:?} changed uid before {action} (expected {expect_uid}, found {})",
+                node.uid
+            )));
         }
-        self.cli.trash(&paths).await.map_err(Into::into)
+        Ok(path)
+    }
+
+    /// Refuse a remote rename/move when the target path already exists.
+    async fn verify_remote_target_free(&self, rel: &RelPath, action: &str) -> crate::Result<()> {
+        let path = self.remote_path(rel)?;
+        match retry_throttled("info", || async {
+            self.cli.info(&path).await.map_err(crate::Error::from)
+        })
+        .await
+        {
+            Err(e) if e.kind() == Some(CliErrorKind::NotFound) => Ok(()),
+            Ok(_) => Err(crate::Error::Conflict(format!(
+                "remote target already exists before {action}: {rel:?}"
+            ))),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn apply_trash_batch(&self, items: &[(RelPath, String)]) -> crate::Result<()> {
+        // Verify every expected uid concurrently (bounded), then trash in
+        // one batch. Any vanished/replaced node is a Conflict.
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let futs = items.iter().map(|(rel, expect_uid)| {
+            let sem = sem.clone();
+            async move {
+                let _permit = sem
+                    .acquire()
+                    .await
+                    .map_err(|_| crate::Error::Other("verification semaphore closed".into()))?;
+                self.verify_remote_uid(rel, expect_uid, "trash").await
+            }
+        });
+        let paths: Vec<RemotePath> = futures::future::join_all(futs)
+            .await
+            .into_iter()
+            .collect::<crate::Result<Vec<_>>>()?;
+        retry_throttled("trash", || async {
+            self.cli.trash(&paths).await.map_err(Into::into)
+        })
+        .await?;
+        Ok(())
     }
 
     async fn download_one(
@@ -442,17 +562,21 @@ impl<C: DriveCli> Executor<'_, C> {
     ) -> crate::Result<()> {
         let staging = fresh_staging_dir(self.staging_dir)?;
         let _guard = StagingGuard(staging.clone());
-        let summary = self
-            .cli
-            .download(
-                &[self.remote_path(from)?],
-                &staging,
-                &DownloadOpts {
-                    file_conflict: DownloadFileStrategy::Rename,
-                    folder_conflict: DownloadFolderStrategy::Merge,
-                },
-            )
-            .await?;
+        let remote = self.remote_path(from)?;
+        let summary = retry_throttled("download", || async {
+            self.cli
+                .download(
+                    std::slice::from_ref(&remote),
+                    &staging,
+                    &DownloadOpts {
+                        file_conflict: DownloadFileStrategy::Rename,
+                        folder_conflict: DownloadFolderStrategy::Merge,
+                    },
+                )
+                .await
+                .map_err(Into::into)
+        })
+        .await?;
         if !summary.ok() {
             return Err(transfer_failure_message("download", &summary));
         }
@@ -471,20 +595,19 @@ impl<C: DriveCli> Executor<'_, C> {
                     return Err(crate::Error::Other("empty rel path".into()));
                 };
                 let parent = self.remote_path_slice(parent)?;
-                self.cli.create_folder(&parent, name).await?;
+                retry_throttled("create-folder", || async {
+                    self.cli
+                        .create_folder(&parent, name)
+                        .await
+                        .map_err(Into::into)
+                })
+                .await?;
             }
             Op::CreateLocalDir { rel } => {
                 std::fs::create_dir_all(self.local_path(rel))?;
             }
-            Op::UploadFile { rel } => {
-                self.apply_upload_batch(std::slice::from_ref(rel)).await?;
-            }
-            Op::DownloadFile {
-                rel,
-                expected_local,
-            } => {
-                self.apply_download_batch(&[(rel.clone(), expected_local.clone())])
-                    .await?;
+            Op::UploadFile { .. } | Op::DownloadFile { .. } | Op::TrashRemote { .. } => {
+                unreachable!("batched ops are handled in apply_with_progress")
             }
             Op::DownloadAs {
                 from,
@@ -493,22 +616,44 @@ impl<C: DriveCli> Executor<'_, C> {
             } => {
                 self.download_one(from, to, expected_local).await?;
             }
-            Op::RenameRemote { from, to } => {
+            Op::RenameRemote {
+                from,
+                to,
+                expect_uid,
+            } => {
                 let Some((new_name, _)) = to.split_last() else {
                     return Err(crate::Error::Other("empty rel path".into()));
                 };
-                self.cli.rename(&self.remote_path(from)?, new_name).await?;
+                let from_path = self.verify_remote_uid(from, expect_uid, "rename").await?;
+                self.verify_remote_target_free(to, "rename").await?;
+                retry_throttled("rename", || async {
+                    self.cli
+                        .rename(&from_path, new_name)
+                        .await
+                        .map_err(Into::into)
+                })
+                .await?;
             }
-            Op::MoveRemote { from, to } => {
+            Op::MoveRemote {
+                from,
+                to,
+                expect_uid,
+            } => {
                 // Create any missing parent folders under the remote root
                 // first, moves into fresh directories must not fail.
                 let Some((_, parent)) = to.split_last() else {
                     return Err(crate::Error::Other("empty rel path".into()));
                 };
                 let cur = ensure_remote_dir(self.cli, self.remote_root, parent).await?;
-                self.cli
-                    .move_nodes(&[self.remote_path(from)?], &cur)
-                    .await?;
+                let from_path = self.verify_remote_uid(from, expect_uid, "move").await?;
+                self.verify_remote_target_free(to, "move").await?;
+                retry_throttled("move", || async {
+                    self.cli
+                        .move_nodes(std::slice::from_ref(&from_path), &cur)
+                        .await
+                        .map_err(Into::into)
+                })
+                .await?;
             }
             Op::MoveLocal {
                 from,
@@ -527,10 +672,6 @@ impl<C: DriveCli> Executor<'_, C> {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::rename(&from_path, &to_path)?;
-            }
-            Op::TrashRemote { rel, expect_uid } => {
-                self.apply_trash_batch(&[(rel.clone(), expect_uid.clone())])
-                    .await?;
             }
             Op::DeleteLocal {
                 rel,

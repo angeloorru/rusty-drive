@@ -19,7 +19,7 @@ Item {
     property string pendingRemotePath: "/my-files"
     property bool changePanelVisible: false
     // Problem states show the warning glyph instead of a green check.
-    property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning"
+    property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused"
 
     // Shared form for the setup and "Change…" panels.
     component SyncPairForm: Column {
@@ -95,7 +95,7 @@ Item {
             spacing: 8
             Button {
                 text: qsTr("Start syncing")
-                enabled: form.localPath.length > 0 && form.remotePath.length > 0
+                enabled: form.localPath.length > 0 && form.remotePath.length > 0 && !root.ui.pair_busy
                 onClicked: form.submitted(form.localPath, form.remotePath)
             }
             Button {
@@ -175,6 +175,22 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
             }
 
+            // Local folder scanned empty: ask the user before deleting
+            // anything in the cloud.
+            Row {
+                visible: root.sync.status === "paused" && !!root.sync.emptied
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                Button {
+                    text: qsTr("Restore from cloud")
+                    onClicked: root.appController.restoreFromCloud()
+                }
+                Button {
+                    text: qsTr("I deleted everything")
+                    onClicked: root.appController.confirmLocalDeletion()
+                }
+            }
+
             // CLI freshness notice: the wrapper's tested CLI version is
             // compiled in; warn when the installed CLI differs.
             Rectangle {
@@ -233,6 +249,10 @@ Item {
                         root.pendingRemotePath = root.sync.remote_root || "/my-files"
                         root.changePanelVisible = true
                     }
+                }
+                Button {
+                    text: qsTr("Sign out")
+                    onClicked: root.appController.signOut()
                 }
                 Button {
                     text: qsTr("Quit")

@@ -13,8 +13,6 @@ pub struct Settings {
     pub local_root: Option<String>,
     /// Remote sync root (a Rusty Drive folder path, e.g. "/my-files").
     pub remote_root: Option<String>,
-    /// "keep_both" | "local_wins" | "remote_wins".
-    pub conflict_policy: Option<String>,
 }
 
 fn config_path() -> PathBuf {
