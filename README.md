@@ -129,7 +129,7 @@ The app logo and tray icons come from the official
 ## License
 
 This project is licensed under the GNU General Public License,
-version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+version 3. See [LICENSE](LICENSE).
 "Proton", "Proton Drive", and the Proton logo are trademarks of
 Proton AG.
 
