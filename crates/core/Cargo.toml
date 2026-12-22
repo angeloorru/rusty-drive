@@ -1,0 +1,18 @@
+[package]
+name = "proton-drive-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Typed wrapper around the official Proton Drive CLI"
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+libc.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

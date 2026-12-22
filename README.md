@@ -29,7 +29,7 @@ sync engine, the tray indicator, and the GUI.
     recovery copy; restoring the node in the web UI re-syncs it back).
     Locally modified files keep the OS trash path instead
   - initial syncs and account switches never delete anything
-  - a baseline database prevents echo loops (our own uploads are not seen
+  - a baseline database prevents echo loops (own uploads are not seen
     as remote changes)
 - **Adaptive polling**: local file events trigger instant (debounced) passes;
   settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; the settled state re-scans the remote every 5 s (near-realtime remote-change detection).
@@ -145,3 +145,71 @@ Proton AG.
   `QSystemTrayIcon`/`QApplication`, since cxx-qt-lib has no widget support)
 
 See `docs/cli-surface.md` for the probed behavior of the official CLI.
+
+## FAQ
+
+### Why is there C++ in this Rust project?
+
+The GUI is built on Qt 6 through
+[cxx-qt](https://github.com/kdab/cxx-qt), which bridges Rust to Qt's C++
+object system: the `#[qobject]` types in `crates/app/src/cxxqt_object.rs`
+are compiled into C++ QObject subclasses by the build system. That
+generated C++ lives only in `target/` and is never committed.
+
+The one hand-written C++ file pair, `crates/app/cpp/qt_wrap.{h,cpp}`
+(about 250 lines), exists because cxx-qt-lib 0.10 does not wrap the
+QtWidgets module: the tray indicator needs `QApplication` and
+`QSystemTrayIcon`, which have no Rust bindings at this version. The bridge
+is deliberately plain C++ (no Q_OBJECT, no moc, lambda connections only)
+and is called from Rust through the same `extern "C++"` block that cxx-qt
+itself uses. All application logic remains in Rust.
+
+Alternatives (upgrading cxx-qt, a pure Rust tray library, or a pure Rust
+GUI) were considered; each trades away the single Qt event loop or
+requires a rewrite for no functional gain.
+
+# Proton Drive CLI:
+
+Probed on Arch, 2026-12-21, with the official binary.
+
+```
+Proton Drive CLI cli-drive@0.9.0+75612299
+Proton Drive SDK js@0.22.2+75612299
+```
+
+Download: <https://proton.me/download/drive/cli> (binary URL pattern:
+`https://proton.me/download/drive/cli/0.9.0/linux-x64/proton-drive`).
+
+## Commands List (from `proton-drive help`)
+
+```
+auth login
+auth logout
+filesystem list [-t TYPE] path
+filesystem info path
+filesystem size path
+filesystem create-folder parentPath name
+filesystem upload [-f STRATEGY] [-d STRATEGY] [-t] localPath... parentPath
+filesystem download [-f STRATEGY] [-d STRATEGY] path... localFolder
+filesystem rename path newName
+filesystem copy [-n NAME] sourcePath... targetParentPath
+filesystem move sourcePath... targetParentPath
+filesystem trash path...
+filesystem restore path...
+filesystem delete path...          # PERMANENT, wrapper must never call this
+filesystem empty-trash             # PERMANENT, wrapper must never call this
+sharing status path
+sharing invite [-u USER...] [-r ROLE] [-m MESSAGE] [-n] path
+sharing leave path
+sharing remove [-e EMAIL...] [-a] path
+sharing set-url [--role ROLE] [--password PASSWORD] [--expiration EXPIRATION] path
+sharing remove-url path
+invitation list | accept invitationUid | reject invitationUid
+album list | create | update | delete | photos | add-photo | remove-photo
+photo timeline [-d] | upload [-c STRATEGY] | download [-c STRATEGY]
+takeout run [-i INCLUDE...] localFolder
+```
+
+Global flags: `-h|--help`, `-j|--json`, `-v|--verbose`.
+
+Short unique prefixes are accepted (`fs up`, `s inv`).

@@ -1,0 +1,35 @@
+import QtQuick
+import QtQuick.Controls
+
+Item {
+    id: root
+
+    required property var appController
+    property string stateJson: "{}"
+    property var ui: JSON.parse(root.stateJson)
+
+    Column {
+        anchors.centerIn: parent
+        spacing: 16
+        width: 520
+
+        Text {
+            text: qsTr("System keyring unavailable")
+            font.pixelSize: 24
+            anchors.horizontalCenter: parent.horizontalCenter
+        }
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: "#555"
+            text: qsTr("The Proton Drive CLI stores your session in the system keyring (Secret Service). No provider was found on this session, so sign-in would fail.\n\nEnable one of:\n• GNOME Keyring: install gnome-keyring and make sure it is unlocked (usually unlocked automatically at login via PAM)\n• KWallet: install kwallet and kwallet-pam\n\nThen press Retry.")
+        }
+
+        Button {
+            text: qsTr("Retry")
+            anchors.horizontalCenter: parent.horizontalCenter
+            onClicked: root.appController.initialize()
+        }
+    }
+}
