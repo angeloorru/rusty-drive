@@ -41,9 +41,29 @@ jobs:
       # after the merge), and main builds would go red between a tag-pin
       # bump and the tag push. The release workflow checks the committed
       # pin itself, so nothing is lost here.
+      #
+      # PR builds pin the PR head commit and the head repo: github.sha is
+      # the synthetic merge ref on pull_request events, which is not
+      # fetchable by git (the clone fails and git falls back to an
+      # interactive credential prompt, killing the job), and fork PRs
+      # must clone from the fork. Push builds use the pushed commit.
       - name: Point manifest at the commit being built
+        env:
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.clone_url }}
         run: |
-          sed -i 's|tag: .*|commit: ${{ github.sha }}|' build-aux/io.github.angeloorru.rusty-drive.yml
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            SHA="${PR_SHA}"
+            REPO="${PR_REPO}"
+          else
+            SHA="${{ github.sha }}"
+            REPO="https://github.com/${{ github.repository }}"
+          fi
+          # The read-only token also covers public fork PRs; a private
+          # fork would need a dedicated token and is out of scope.
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          sed -i "s|url: .*|url: ${REPO}|" build-aux/io.github.angeloorru.rusty-drive.yml
+          sed -i "s|tag: .*|commit: ${SHA}|" build-aux/io.github.angeloorru.rusty-drive.yml
 
       # --repo runs the export stage, so desktop file and metainfo
       # problems fail here, not at release time.
