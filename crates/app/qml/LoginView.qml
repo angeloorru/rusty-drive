@@ -77,7 +77,7 @@ Item {
 
                 // ---- Login failure ----
                 Notice {
-                    theme: theme
+                    theme: root.theme
                     visible: !!root.ui.error
                     tint: theme.error
                     text: root.ui.error || ""
@@ -87,7 +87,7 @@ Item {
 
                 // ---- CLI freshness warnings ----
                 Notice {
-                    theme: theme
+                    theme: root.theme
                     visible: root.cliOutdated
                     tint: theme.error
                     text: qsTr("The installed command-line client %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
@@ -95,7 +95,7 @@ Item {
                     onActionClicked: root.appController.openDownloadPage()
                 }
                 Notice {
-                    theme: theme
+                    theme: root.theme
                     visible: !root.cliOutdated && root.cliNewer
                     tint: theme.warn
                     text: qsTr("The installed command-line client %1 is newer than the tested version %2, so some features may not work as expected.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
@@ -181,19 +181,19 @@ Item {
                         color: theme.text
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 1
                         title: qsTr("You start the flow")
                         description: qsTr("Clicking Sign in runs the official command-line client, which handles the whole sign-in flow.")
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 2
                         title: qsTr("Sign in in your browser")
                         description: qsTr("Your browser opens the Proton sign-in page. Your password never enters this app.")
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 3
                         title: qsTr("Stored in your keyring")
                         description: qsTr("The client stores the session securely in your system keyring, and this app uses it to sync your files.")
@@ -202,7 +202,7 @@ Item {
 
                 // ---- CLI version footer ----
                 SelectableText {
-                    theme: theme
+                    theme: root.theme
                     visible: !!root.ui.cli_version
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter

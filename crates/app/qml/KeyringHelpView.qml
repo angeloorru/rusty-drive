@@ -77,7 +77,7 @@ Item {
                 // ---- Probe errors ----
                 // No action here: the primary Retry button below covers it.
                 Notice {
-                    theme: theme
+                    theme: root.theme
                     visible: !!root.ui.error
                     tint: theme.error
                     text: root.ui.error || ""
@@ -109,13 +109,13 @@ Item {
                         color: theme.text
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 1
                         title: qsTr("GNOME Keyring")
                         description: qsTr("Install gnome-keyring and make sure it is unlocked (usually unlocked automatically at login via PAM).")
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 2
                         title: qsTr("KWallet")
                         description: qsTr("Install kwallet and kwallet-pam.")

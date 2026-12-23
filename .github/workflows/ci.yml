@@ -64,7 +64,18 @@ jobs:
         run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo test -- --nocapture
 
       - name: QML smoke test
-        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo run -p rusty-drive -- --smoke-test
+        run: |
+          # The smoke run instantiates every view; any QML runtime error
+          # (broken bindings like TypeError / self-referential binding
+          # loops) lands on stderr and must fail the job: qmllint cannot
+          # see those.
+          dbus-run-session -- env QT_QPA_PLATFORM=offscreen \
+            cargo run -p rusty-drive -- --smoke-test \
+            2> >(tee /tmp/qml-smoke.log >&2)
+          if grep -qE "TypeError|Binding loop|ReferenceError|Unable to assign" /tmp/qml-smoke.log; then
+            echo "QML smoke run reported runtime errors"
+            exit 1
+          fi
 
   coverage:
     name: Test coverage

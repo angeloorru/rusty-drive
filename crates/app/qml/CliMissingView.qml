@@ -76,7 +76,7 @@ Item {
 
                 // ---- Probing or locate errors ----
                 Notice {
-                    theme: theme
+                    theme: root.theme
                     visible: !!root.ui.error || !!root.appController.pickerError
                     tint: theme.error
                     text: root.ui.error || root.appController.pickerError || ""
@@ -118,19 +118,19 @@ Item {
                         color: theme.text
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 1
                         title: qsTr("Install the CLI")
                         description: qsTr("Download the official CLI from Proton and put the binary anywhere, e.g. ~/.local/bin/proton-drive.")
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 2
                         title: qsTr("Tell the app where it is")
                         description: qsTr("If the binary is not on your PATH, use Locate binary to point the app at it.")
                     }
                     StepRow {
-                        theme: theme
+                        theme: root.theme
                         number: 3
                         title: qsTr("Sign in")
                         description: qsTr("The CLI handles the whole sign-in flow; your password never enters this app.")

@@ -6,14 +6,14 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 use rusty_drive::cxxqt_object::qobject::QObject;
 use rusty_drive::instance::{InstanceLock, take_instance_lock};
 
-fn main() {
+fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -68,7 +68,7 @@ fn main() {
             InstanceLock::Locked(file) => Some(file),
             InstanceLock::Held => {
                 eprintln!("another instance of Rusty Drive is already running");
-                std::process::exit(0);
+                return std::process::ExitCode::SUCCESS;
             }
             InstanceLock::IoError(_) => {
                 // Never block startup on the single-instance guard.
@@ -96,6 +96,11 @@ fn main() {
 
     if smoke_test {
         use cxx_qt::casting::Upcast;
+        // The controller reads this when Main.qml creates it: the QML
+        // side then instantiates every view and quits with the verdict.
+        unsafe {
+            std::env::set_var("RD_SMOKE_TEST", "1");
+        }
         let created = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let mut engine = engine.as_mut().expect("engine");
@@ -129,30 +134,38 @@ fn main() {
             "qrc:/qt/qml/org/rustydrive/drivegui/qml/Main.qml",
         ));
 
-        // Root object creation happens during load(); pump briefly to let
-        // async module loading finish.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline && !failed.load(Ordering::SeqCst) {
-            app.process_events();
-            if created.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        // The root (and Main.qml's zero-timer views check) run inside
+        // exec(), where QML's Qt.exit works: it returns the verdict code
+        // here. A watchdog thread fails the run if nothing quits (the
+        // QML tree is not live on that path, so exit is safe).
+        std::thread::Builder::new()
+            .name("rd-smoke-watchdog".into())
+            .spawn(|| {
+                std::thread::sleep(Duration::from_secs(20));
+                eprintln!("smoke FAILED: views check did not quit");
+                std::process::exit(2);
+            })
+            .expect("watchdog thread");
+        let code = app.pin_mut().exec();
+        if code != 0 || failed.load(Ordering::SeqCst) || !created.load(Ordering::SeqCst) {
+            eprintln!(
+                "smoke FAILED: code {code}, created {}, failed {}",
+                created.load(Ordering::SeqCst),
+                failed.load(Ordering::SeqCst)
+            );
+            // Return, don't process::exit: the QML tree may be live here,
+            // and exit() skips every destructor, which crashed on Qt 6.10
+            // runners (SIGSEGV after the smoke OK line). Returning runs
+            // the normal teardown and ExitCode still fails the job.
+            return std::process::ExitCode::from(1);
         }
-
-        if failed.load(Ordering::SeqCst) || !created.load(Ordering::SeqCst) {
-            eprintln!("smoke FAILED: QML tree did not load");
-            std::process::exit(1);
-        }
-        println!("smoke OK: QML tree loaded");
+        println!("smoke OK: QML tree + views loaded");
         // Shut down in order instead of std::process::exit: returning
         // drops the owned engine and app, which unloads the QML tree
         // (destroying the controller and winding its threads down) and
         // releases Qt state, so the C++ static destructors that run at
-        // process exit find nothing live. exit() skips every Rust
-        // destructor here and crashed on Qt 6.10 runners (SIGSEGV after
-        // the smoke OK line).
-        return;
+        // process exit find nothing live.
+        return std::process::ExitCode::SUCCESS;
     }
 
     if let Some(mut engine) = engine.as_mut() {
@@ -167,4 +180,5 @@ fn main() {
         ));
     }
     app.pin_mut().exec();
+    std::process::ExitCode::SUCCESS
 }

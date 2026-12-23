@@ -51,6 +51,9 @@ pub mod qobject {
         #[qproperty(QString, picker_error, cxx_name = "pickerError")]
         /// True while the OS folder dialog is open.
         #[qproperty(bool, picker_open, cxx_name = "pickerOpen")]
+        /// Smoke-test mode (RD_SMOKE_TEST set): Main.qml then instantiates
+        /// every view once and quits with the verdict instead of starting.
+        #[qproperty(bool, smoke_views, cxx_name = "smokeViews")]
         type AppController = super::AppControllerRust;
     }
 
@@ -181,6 +184,8 @@ pub struct AppControllerRust {
     /// routed to `pickedFolder` (Folder) or straight to the service
     /// (`SetCliPath`, File).
     pending_pick: Option<crate::picker::PickKind>,
+    /// Smoke-test mode (backing field of `smokeViews`).
+    smoke_views: bool,
     /// Outcome channel from the picker thread; drained in `poll_events`.
     picker_tx: crossbeam_channel::Sender<crate::picker::PickerResult>,
     picker_rx: crossbeam_channel::Receiver<crate::picker::PickerResult>,
@@ -205,6 +210,7 @@ impl Default for AppControllerRust {
             picker_error: cxx_qt_lib::QString::default(),
             picker_open: false,
             pending_pick: None,
+            smoke_views: std::env::var_os("RD_SMOKE_TEST").is_some(),
             picker_tx,
             picker_rx,
         }

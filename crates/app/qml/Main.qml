@@ -21,8 +21,55 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        // Smoke mode: loading Main.qml only renders the loading screen,
+        // so a one-shot timer (running inside exec, where Qt.exit works)
+        // instantiates every view instead of starting the app.
+        if (controller.smokeViews) {
+            smokeCheck.start()
+            return
+        }
         controller.initialize()
         updateState()
+    }
+
+    // Instantiates every view (shared components included) with the real
+    // controller and a fake state, then quits with the verdict code that
+    // main.rs reads from exec(). Runs before initialize(), so the views
+    // bind against the controller and an empty state.
+    Timer {
+        id: smokeCheck
+        interval: 0
+        repeat: false
+        onTriggered: {
+            var allOk = true
+            var views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
+            for (var i = 0; i < views.length; i++) {
+                var obj = views[i].createObject(window, {})
+                if (obj) {
+                    obj.destroy()
+                } else {
+                    console.error("views smoke: component " + i + " failed to create")
+                    allOk = false
+                }
+            }
+            // The busy + error variant exercises the waiting panel,
+            // notices, and the Cancel-morph button.
+            window.appState = { busy: true, error: "smoke error",
+                                login_url: "https://example.invalid/",
+                                cli_version: "0.9.0", cli_tested: "0.9.0",
+                                cli_freshness: "current",
+                                sync: { status: "unconfigured" } }
+            var busyObj = loginComp.createObject(window, {})
+            if (busyObj) {
+                busyObj.destroy()
+            } else {
+                console.error("views smoke: busy login view failed to create")
+                allOk = false
+            }
+            window.appState = {}
+            console.log(allOk ? "views smoke OK" : "views smoke FAILED")
+            Qt.exit(allOk ? 0 : 1)
+        }
     }
 
     Timer {
