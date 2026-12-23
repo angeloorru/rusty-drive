@@ -110,6 +110,12 @@ ApplicationWindow {
         readonly property color accent: window.palette.highlight
         readonly property color accentBg: Qt.rgba(accent.r, accent.g, accent.b, 0.12)
         readonly property color hoverBg: Qt.rgba(accent.r, accent.g, accent.b, 0.06)
+        // Text selection (SelectableText): a slightly brighter blue on
+        // dark backgrounds so the highlight stands out, white text on
+        // both. Tuned per scheme instead of taking the Fusion palette,
+        // which is too dark in dark mode.
+        readonly property color selectionBg: dark ? "#3d7dd8" : "#308cc6"
+        readonly property color selectionText: "#ffffff"
     }
 
     onCurrentScreenChanged: setSourceByScreen()

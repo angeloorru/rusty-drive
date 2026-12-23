@@ -42,7 +42,9 @@ Item {
         // Match the label's alignment so the text does not jump when
         // the editor takes over rendering during a selection.
         horizontalAlignment: label.horizontalAlignment
-        selectedTextColor: editor.palette.highlightedText
+        // Theme-tuned selection colors, shared by every view.
+        selectionColor: theme.selectionBg
+        selectedTextColor: theme.selectionText
         activeFocusOnPress: false
     }
 }
