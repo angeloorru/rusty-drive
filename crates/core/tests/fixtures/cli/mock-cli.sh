@@ -47,6 +47,35 @@ case "${RD_MOCK_SCENARIO:-ok}" in
   login-huge-line)
     head -c 200000 /dev/zero | tr '\0' 'x'
     exit 0 ;;
+  login-long-line)
+    # One newline-terminated line far over small test caps.
+    head -c 5000 /dev/zero | tr '\0' 'x'
+    echo
+    exit 0 ;;
+  login-crlf)
+    printf '{"signInUrl":"https://account.proton.me/login?crlf=1"}\r\n'
+    exit 0 ;;
+  login-cr-no-newline)
+    # Unterminated raw URL with a trailing CR.
+    printf 'https://account.proton.me/login?cr=1\r'
+    exit 0 ;;
+  login-empty)
+    exit 0 ;;
+  login-stderr-closed)
+    # stderr closes before stdout finishes: the read loop must fall back
+    # to the stdout-only branch.
+    exec 2>&-
+    printf 'noise\n'
+    sleep 0.2
+    printf '{"signInUrl":"https://account.proton.me/login?closed=1"}\n'
+    sleep 0.2
+    exit 0 ;;
+  login-orphan-pipe)
+    # Exit quickly but leave a helper holding stdout/stderr open past the
+    # hardcoded 5 s LoginAttempt EOF grace.
+    sleep 7 &
+    echo '{"signInUrl":"https://account.proton.me/login?orphan=1"}'
+    exit 0 ;;
   login-auth-error)
     echo 'You need to login first' >&2
     head -c 1000 /dev/zero | tr '\0' 'x' >&2
@@ -75,13 +104,24 @@ case "${RD_MOCK_SCENARIO:-ok}" in
         if [ "${2:-}" = "logout" ]; then
           exit 0
         fi
-        if [ "${RD_MOCK_AUTH:-ok}" = "error" ]; then
-          echo 'You need to login first' >&2
-          exit 1
-        fi
-        echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
-        sleep 30
-        exit 0 ;;
+        case "${RD_MOCK_AUTH:-ok}" in
+          error)
+            echo 'You need to login first' >&2
+            exit 1 ;;
+          linger)
+            echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
+            exit 0 ;;
+          huge)
+            head -c 100000 /dev/zero | tr '\0' 'x'
+            exit 0 ;;
+          keyring)
+            echo 'keyring unavailable' >&2
+            exit 1 ;;
+          *)
+            echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
+            sleep 30
+            exit 0 ;;
+        esac ;;
       filesystem)
         # The liveness probe is `filesystem info`: mirror the real CLI,
         # which exits 1 with "You need to login first" when signed out.
@@ -96,7 +136,26 @@ case "${RD_MOCK_SCENARIO:-ok}" in
           size)
             echo '{"size":42}'
             exit 0 ;;
+          info)
+            if [ "${RD_MOCK_INFO_NOT_FOUND:-0}" = "1" ]; then
+              echo 'not found' >&2
+              exit 1
+            fi
+            if [ -n "${RD_MOCK_INFO_ERROR:-}" ]; then
+              echo "$RD_MOCK_INFO_ERROR" >&2
+              exit 1
+            fi
+            if [ "${RD_MOCK_LIVENESS:-ok}" = "garbage" ]; then
+              echo 'this is not json'
+              exit 0
+            fi
+            echo '{"uid":"n1","type":"folder","name":"my-files"}'
+            exit 0 ;;
           create-folder)
+            if [ "${RD_MOCK_CREATE_FAIL:-0}" = "1" ]; then
+              echo 'create failed' >&2
+              exit 1
+            fi
             echo '{"uid":"n2","type":"folder","name":"docs"}'
             exit 0 ;;
           upload|download)

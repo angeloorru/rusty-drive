@@ -109,3 +109,27 @@ fn tooltip_splits_into_title_and_description() {
     assert_eq!(tip.title, "Rusty Drive");
     assert!(tip.description.starts_with("/home/test/Drive ⇄ /my-files"));
 }
+
+#[test]
+fn drain_events_without_service_returns_empty() {
+    // Nothing has registered a channel yet: draining must be a no-op.
+    let events = drain_events();
+    assert!(events.is_empty());
+}
+
+#[test]
+fn spawn_and_update_best_effort() {
+    // The outcome depends on the environment (session bus + SNI watcher):
+    // either the service starts and accepts updates, or it reports
+    // unavailable. Both paths must terminate promptly.
+    let handle = spawn();
+    if handle.available {
+        handle.update(
+            Some(rusty_drive::uistate::TrayStatus::Synchronized),
+            "up to date".into(),
+            false,
+        );
+        handle.notify_error("test error");
+    }
+    drop(handle);
+}

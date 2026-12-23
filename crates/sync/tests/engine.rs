@@ -1143,3 +1143,244 @@ async fn partial_batch_failure_baselines_applied_prefix_without_conflicts() {
         Outcome::Idle { .. }
     ));
 }
+
+// ---------- failure handling and safety gates ----------
+
+#[tokio::test]
+async fn missing_local_root_is_an_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    let db = StateDb::open(&temp.path().join("state.db")).unwrap();
+    let mut engine = Engine::new(
+        cli.clone(),
+        temp.path().join("does-not-exist"),
+        RemotePath::root(),
+        db,
+        ConflictPolicy::KeepBoth,
+        temp.path().join("staging"),
+        temp.path().join("quarantine"),
+    );
+    let err = engine.reconcile_once().await.unwrap_err();
+    assert!(
+        matches!(err, rusty_drive_sync::Error::LocalRootMissing),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn offline_listing_failure_skips_pass() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    // The first gated call is ensure_remote_root's info; the first remote
+    // listing is the second. An offline-class listing failure makes the
+    // scan "cannot tell", which skips the whole pass.
+    cli.fail_call(2, CliErrorKind::Offline).await;
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(matches!(out, Outcome::Offline), "{out:?}");
+}
+
+#[tokio::test]
+async fn emptied_local_root_guards_mass_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    engine.reconcile_once().await.unwrap();
+
+    std::fs::remove_file(temp.path().join("root/a.txt")).unwrap();
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(matches!(out, Outcome::LocalEmptied), "{out:?}");
+    assert!(
+        cli.snapshot()
+            .await
+            .iter()
+            .any(|n| n.name.as_deref() == Some("a.txt") && n.trash_time.is_none()),
+        "the guard refuses to plan before the override"
+    );
+
+    // The one-shot override lets the next pass plan the deletion.
+    engine.allow_local_emptied_deletions();
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Applied {
+                ops: 1,
+                settled: true,
+                local_writes: false,
+            }
+        ),
+        "{out:?}"
+    );
+    assert!(
+        cli.snapshot()
+            .await
+            .iter()
+            .any(|n| n.name.as_deref() == Some("a.txt") && n.trash_time.is_some())
+    );
+}
+
+#[tokio::test]
+async fn both_sides_deleted_prunes_baseline_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    std::fs::write(temp.path().join("root/keep.txt"), b"k").unwrap();
+    engine.reconcile_once().await.unwrap();
+
+    std::fs::remove_file(temp.path().join("root/a.txt")).unwrap();
+    cli.trash(&[RemotePath::root().join("a.txt").unwrap()])
+        .await
+        .unwrap();
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Idle {
+                confirm_soon: false,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    let rows = engine.db.rows().unwrap();
+    assert!(
+        !rows.contains_key(&vec!["a.txt".to_string()]),
+        "a both-deleted row is pruned, not counted"
+    );
+    assert!(rows.contains_key(&vec!["keep.txt".to_string()]));
+}
+
+#[tokio::test]
+async fn post_apply_incomplete_scan_reports_unsettled() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    // A node whose name collides with the reserved trash section: listing
+    // /my-files/trash fails, so every remote scan is incomplete.
+    cli.seed(node("uT", "root", "trash", NodeType::Folder), vec![])
+        .await;
+    let mut seeded = node("u1", "root", "b.txt", NodeType::File);
+    seeded.claimed_size = Some(11);
+    seeded.size = Some(11);
+    cli.seed(seeded, b"remote-data".to_vec()).await;
+
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Applied {
+                settled: false,
+                local_writes: true,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    assert!(temp.path().join("root/b.txt").is_file());
+}
+
+#[tokio::test]
+async fn failed_first_op_propagates_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::create_dir_all(temp.path().join("root/docs")).unwrap();
+    // calls: 1 = info(root), 2 = list(root), 3 = create_folder(docs).
+    cli.fail_call(3, CliErrorKind::Generic).await;
+    let err = engine.reconcile_once().await.unwrap_err();
+    assert_eq!(err.kind(), Some(CliErrorKind::Generic), "{err:?}");
+    assert!(
+        engine.db.rows().unwrap().is_empty(),
+        "nothing applied, nothing baselined"
+    );
+}
+
+#[tokio::test]
+async fn failed_mid_batch_reconciles_applied_prefix() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::create_dir_all(temp.path().join("root/docs")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    std::fs::write(temp.path().join("root/docs/b.txt"), b"y").unwrap();
+    // calls: 1 info, 2 list(root), 3 create_folder(docs), 4 upload
+    // [a.txt], 5 upload [docs/b.txt].
+    cli.fail_call(5, CliErrorKind::Generic).await;
+    let err = engine.reconcile_once().await.unwrap_err();
+    assert_eq!(err.kind(), Some(CliErrorKind::Generic), "{err:?}");
+    let rows = engine.db.rows().unwrap();
+    assert!(rows.contains_key(&vec!["a.txt".to_string()]));
+    assert!(rows.contains_key(&vec!["docs".to_string()]));
+    assert!(
+        !rows.contains_key(&vec!["docs".to_string(), "b.txt".to_string()]),
+        "the failed op itself stays unbaselined"
+    );
+}
+
+#[tokio::test]
+async fn post_op_stat_disagreement_stays_unsettled() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    // A real (verifiable) mtime plus a claimed size the downloaded bytes
+    // can never match: the post-op pair never agrees, so the pass reports
+    // unsettled and re-plans next cycle.
+    let mut seeded = node("u1", "root", "b.txt", NodeType::File);
+    seeded.claimed_size = Some(999);
+    seeded.size = Some(999);
+    cli.seed(seeded, b"tiny".to_vec()).await;
+
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Applied {
+                settled: false,
+                local_writes: true,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("root/b.txt")).unwrap(),
+        b"tiny"
+    );
+}
+
+#[tokio::test]
+async fn remote_deletion_flows_through_two_passes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::write(temp.path().join("root/a.txt"), b"x").unwrap();
+    std::fs::write(temp.path().join("root/keep.txt"), b"k").unwrap();
+    engine.reconcile_once().await.unwrap();
+
+    cli.trash(&[RemotePath::root().join("a.txt").unwrap()])
+        .await
+        .unwrap();
+    // First pass only counts the missing remote side (safety counter).
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Idle {
+                confirm_soon: true,
+                incomplete: false
+            }
+        ),
+        "{out:?}"
+    );
+    // Second pass removes the unmodified local copy outright.
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(
+            out,
+            Outcome::Applied {
+                settled: true,
+                local_writes: true,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    assert!(!temp.path().join("root/a.txt").exists());
+    assert!(temp.path().join("root/keep.txt").exists());
+}

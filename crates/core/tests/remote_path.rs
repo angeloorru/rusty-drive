@@ -98,3 +98,35 @@ fn escaped_trailing_slash_in_name_roundtrips() {
     // A genuinely delimited trailing slash is still stripped.
     assert_eq!(RemotePath::parse("/my-files/foo\\//").unwrap(), joined);
 }
+
+#[test]
+fn empty_and_bad_inputs_are_rejected() {
+    assert!(RemotePath::parse("").is_err());
+    assert!(RemotePath::parse("   ").is_err());
+    assert!(RemotePath::from_segments(vec!["..".to_string()]).is_err());
+    assert!(RemotePath::from_segments(vec![String::new()]).is_err());
+    assert!(RemotePath::root().join_uid("").is_err());
+    assert!(RemotePath::root().join_uid("a/b").is_err());
+    assert!(RemotePath::root().join_uid("a\\b").is_err());
+}
+
+#[test]
+fn strip_prefix_equal_paths_yield_empty_suffix() {
+    let base = RemotePath::parse("/my-files/docs").unwrap();
+    let same = RemotePath::parse("/my-files/docs").unwrap();
+    assert_eq!(same.strip_prefix(&base).unwrap(), Vec::<String>::new());
+    assert!(
+        !same.is_under(&base),
+        "equal paths are not under one another"
+    );
+    let child = RemotePath::parse("/my-files/docs/a.txt").unwrap();
+    assert!(child.is_under(&base));
+}
+
+#[test]
+fn file_name_unescapes_trailing_backslash() {
+    let p = RemotePath::root().join("a\\").unwrap();
+    assert_eq!(p.file_name().as_deref(), Some("a\\"));
+    let round = RemotePath::parse(p.as_str()).unwrap();
+    assert_eq!(round.file_name().as_deref(), Some("a\\"));
+}

@@ -65,3 +65,46 @@ fn unusable_primary_dir_falls_back_to_temp() {
         InstanceLock::IoError(_)
     ));
 }
+
+#[test]
+fn unusable_primary_with_held_fallback_reports_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let blocker = temp.path().join("blocker");
+    std::fs::write(&blocker, b"not a dir").unwrap();
+    let fallback = temp.path().join("fallback");
+    std::fs::create_dir_all(&fallback).unwrap();
+    // Hold the fallback lock first, then make the primary unusable.
+    let held = take_instance_lock_in(&fallback, &fallback);
+    assert!(matches!(held, InstanceLock::Locked(_)));
+    assert!(matches!(
+        take_instance_lock_in(&blocker, &fallback),
+        InstanceLock::Held
+    ));
+}
+
+#[test]
+fn unusable_primary_with_same_fallback_reports_io_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let blocker = temp.path().join("blocker");
+    std::fs::write(&blocker, b"not a dir").unwrap();
+    assert!(matches!(
+        take_instance_lock_in(&blocker, &blocker),
+        InstanceLock::IoError(_)
+    ));
+}
+
+#[test]
+fn take_instance_lock_uses_xdg_runtime_dir() {
+    // Serialize: only this test in the binary touches XDG_RUNTIME_DIR.
+    let temp = tempfile::tempdir().unwrap();
+    let saved = std::env::var_os("XDG_RUNTIME_DIR");
+    // SAFETY: no other test in this binary mutates the environment.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", temp.path()) };
+    let lock = rusty_drive::instance::take_instance_lock();
+    let is_locked = matches!(lock, rusty_drive::instance::InstanceLock::Locked(_));
+    match saved {
+        Some(v) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", v) },
+        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
+    }
+    assert!(is_locked, "runtime dir lock acquired: {lock:?}");
+}

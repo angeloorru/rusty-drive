@@ -148,3 +148,49 @@ async fn keyring_available_with_explicit_override_argument() {
     let status = keyring::probe_secret_service(Some("pass")).await;
     assert_eq!(status, KeyringStatus::Available, "{status:?}");
 }
+
+#[test]
+fn locate_falls_through_non_executable_env_path() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = isolated_env(temp.path());
+    // RD_CLI_PATH points at a non-executable file: the env probe fails
+    // and location falls through to PATH and the well-known dirs.
+    let plain = temp.path().join("plain");
+    std::fs::write(&plain, "not executable").unwrap();
+    env.set("RD_CLI_PATH", Some(&plain));
+    match locate::locate(None) {
+        None => {}
+        Some(found) => assert_eq!(found.source, locate::LocationSource::WellKnown),
+    }
+}
+
+#[test]
+fn locate_falls_through_empty_path_entries() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = isolated_env(temp.path());
+    // PATH holds only this empty temp dir: the loop must finish and fall
+    // through to the well-known dirs.
+    match locate::locate(None) {
+        None => {}
+        Some(found) => assert_eq!(found.source, locate::LocationSource::WellKnown),
+    }
+}
+
+#[tokio::test]
+async fn keyring_probe_classifies_the_live_bus() {
+    let _lock = KEYRING_LOCK.lock().await;
+    let mut env = EnvGuard::new();
+    env.set("PROTON_DRIVE_CREDENTIALS_STORE", None);
+    // Whatever session bus this environment provides (or lacks): the probe
+    // must classify within its timeout, never hang or panic.
+    let status = keyring::probe_secret_service(None).await;
+    assert!(
+        matches!(
+            status,
+            KeyringStatus::Available | KeyringStatus::Unavailable
+        ),
+        "{status:?}"
+    );
+}

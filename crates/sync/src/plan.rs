@@ -182,7 +182,8 @@ fn remote_mtime_verifiable(r: &RemoteStat) -> bool {
 /// when deciding whether a post-apply pair may be baselined. When the
 /// remote fingerprint has no verifiable modification time, both are
 /// treated as agreeing (fail open).
-pub(crate) fn stats_agree(l: &LocalStat, r: &RemoteStat) -> bool {
+#[doc(hidden)]
+pub fn stats_agree(l: &LocalStat, r: &RemoteStat) -> bool {
     if l.is_dir != r.is_dir {
         return false;
     }

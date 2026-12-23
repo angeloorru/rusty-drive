@@ -39,6 +39,10 @@ struct Config {
     authenticated: bool,
     fail_all: Option<CliErrorKind>,
     fail_next: Vec<CliErrorKind>,
+    /// Call-targeted failures: the nth gated call (1-based, counting every
+    /// gated operation since creation) fails with this kind.
+    fail_calls: HashMap<usize, CliErrorKind>,
+    gated_calls: usize,
     latency: Option<Duration>,
     /// Monotonic clock (ms) stamped on mutations for deterministic mtimes.
     clock_ms: u64,
@@ -98,6 +102,8 @@ impl InMemoryCli {
                 authenticated: false,
                 fail_all: None,
                 fail_next: Vec::new(),
+                fail_calls: HashMap::new(),
+                gated_calls: 0,
                 latency: None,
                 clock_ms: 1,
             })),
@@ -125,6 +131,14 @@ impl InMemoryCli {
     /// Fail the next N gated operations with these kinds (in order).
     pub async fn fail_next(&self, kinds: impl IntoIterator<Item = CliErrorKind>) {
         lock_or_recover(&self.cfg).fail_next.extend(kinds);
+    }
+
+    /// Fail the nth gated operation (1-based, counting every gated call
+    /// since creation) with this kind, regardless of earlier calls'
+    /// outcomes. For injection points `fail_next` cannot reach (an early
+    /// `info` consumes its failures first).
+    pub async fn fail_call(&self, n: usize, kind: CliErrorKind) {
+        lock_or_recover(&self.cfg).fail_calls.insert(n, kind);
     }
 
     pub async fn set_latency(&self, latency: Option<Duration>) {
@@ -176,13 +190,18 @@ impl InMemoryCli {
     async fn apply_gate(&self) -> Result<()> {
         let (fail, latency) = {
             let mut cfg = lock_or_recover(&self.cfg);
-            let fail = cfg.fail_all.or_else(|| {
-                if cfg.fail_next.is_empty() {
-                    None
-                } else {
-                    Some(cfg.fail_next.remove(0))
-                }
-            });
+            cfg.gated_calls += 1;
+            let call = cfg.gated_calls;
+            let fail = cfg
+                .fail_all
+                .or_else(|| {
+                    if cfg.fail_next.is_empty() {
+                        None
+                    } else {
+                        Some(cfg.fail_next.remove(0))
+                    }
+                })
+                .or_else(|| cfg.fail_calls.remove(&call));
             (fail, cfg.latency)
         };
         if let Some(d) = latency {

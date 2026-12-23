@@ -1611,3 +1611,674 @@ async fn logout_cancels_login_and_stops_sync_before_signing_out() {
     assert_eq!(state.screen, Screen::Login);
     assert!(state.sync.is_none());
 }
+
+// ---------- coverage additions: handlers, probes, login exits, loop edges ----------
+
+#[test]
+fn user_facing_error_covers_every_cli_kind() {
+    use rusty_drive_core::CliErrorKind as K;
+    use rusty_drive_core::Error as CoreError;
+    fn cli(kind: K) -> rusty_drive_sync::Error {
+        rusty_drive_sync::Error::Core(CoreError::CliFailed {
+            code: Some(1),
+            kind,
+            stderr: "s".into(),
+        })
+    }
+    assert_eq!(
+        user_facing_error(&cli(K::Offline)),
+        "Offline, will retry automatically"
+    );
+    assert_eq!(
+        user_facing_error(&cli(K::NotAuthenticated)),
+        "Sign-in expired; sign in again."
+    );
+    assert_eq!(
+        user_facing_error(&cli(K::Throttled)),
+        "The service is busy; retrying automatically."
+    );
+    assert_eq!(user_facing_error(&cli(K::Quota)), "Storage quota exceeded.");
+    assert_eq!(
+        user_facing_error(&cli(K::NotFound)),
+        "An item could not be found; retrying automatically."
+    );
+    assert_eq!(
+        user_facing_error(&cli(K::Keyring)),
+        "System keyring unavailable."
+    );
+    assert_eq!(
+        user_facing_error(&cli(K::Generic)),
+        "Sync error, retrying automatically"
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::Core(CoreError::Timeout)),
+        "Offline, will retry automatically"
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::Core(CoreError::Launch(
+            std::io::Error::other("x")
+        ))),
+        "The command-line client could not be started."
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::Conflict("c".into())),
+        "Conflicting changes detected; resolve them and retry."
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::LocalRootMissing),
+        "Local folder is missing. Recreate it to resume."
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::Io(std::io::Error::other("x"))),
+        "Cannot access files on this computer."
+    );
+    assert_eq!(
+        user_facing_error(&rusty_drive_sync::Error::Other("x".into())),
+        "Sync error, retrying automatically"
+    );
+}
+
+#[tokio::test]
+async fn handle_dispatches_login_autostart_and_clear_commands() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+    assert!(service.handle(Command::CancelLogin).await);
+    assert!(service.handle(Command::Logout).await);
+
+    // Autostart write, remove, and remove-when-missing (NotFound tolerant).
+    assert!(service.handle(Command::SetAutostart(true)).await);
+    let entry = temp.path().join("autostart/rusty-drive.desktop");
+    assert!(entry.exists(), "autostart entry written");
+    assert!(service.handle(Command::SetAutostart(false)).await);
+    assert!(!entry.exists(), "autostart entry removed");
+    assert!(service.handle(Command::SetAutostart(false)).await);
+
+    // ClearError publishes only when an error was actually cleared.
+    service.state.error = Some("stale".into());
+    assert!(service.handle(Command::ClearError).await);
+    assert_eq!(service.state.error, None);
+    let _ = evt_rx;
+}
+
+#[tokio::test]
+async fn set_cli_path_save_failure_surfaces_error() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    // A directory squatting on the config path makes the atomic rename
+    // fail: the error must surface instead of being swallowed.
+    std::fs::create_dir_all(temp.path().join("rusty-drive/config.json")).unwrap();
+    assert!(service.handle(Command::SetCliPath(mock_cli())).await);
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Cannot save settings")),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn handle_set_pair_starts_the_sync_loop() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+    assert!(
+        service
+            .handle(Command::SetPair {
+                local: local.display().to_string(),
+                remote: "/my-files".into(),
+            })
+            .await
+    );
+    assert!(service.sync_loop.is_some(), "sync loop started");
+    service.stop_sync_loop().await;
+}
+
+#[tokio::test]
+async fn set_pair_reports_unreachable_remote() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_INFO_ERROR", Some(Path::new("rate limit exceeded")));
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+    service
+        .set_pair(&local.display().to_string(), "/my-files")
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("not reachable")),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_pair_creates_missing_folder_and_reports_create_failure() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_INFO_NOT_FOUND", Some(Path::new("1")));
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+    // Missing folder: created, no error.
+    service
+        .set_pair(&local.display().to_string(), "/my-files/docs")
+        .await;
+    assert_eq!(service.state.error, None);
+
+    // Creation fails: surfaced as a friendly error.
+    env.set("RD_MOCK_CREATE_FAIL", Some(Path::new("1")));
+    service
+        .set_pair(&local.display().to_string(), "/my-files/other")
+        .await;
+    assert!(
+        service
+            .state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot create remote folder")),
+        "{:?}",
+        service.state.error
+    );
+    service.stop_sync_loop().await;
+}
+
+#[tokio::test]
+async fn start_sync_loop_rejects_invalid_remote() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
+    service
+        .start_sync_loop(cli, &local.display().to_string(), "not a remote path")
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Invalid remote folder")),
+        "{state:?}"
+    );
+    assert!(service.sync_loop.is_none());
+}
+
+#[tokio::test]
+async fn version_probe_failure_shows_cli_missing_screen() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_SCENARIO", Some(Path::new("auth-error")));
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.initialize().await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::CliMissing);
+    assert!(state.error.is_some(), "probe error shown: {state:?}");
+}
+
+#[tokio::test]
+async fn succeeded_login_without_cli_sets_error() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let local = temp.path().join("root");
+    rusty_drive::settings::save(&Settings {
+        cli_path: None,
+        local_root: Some(local.display().to_string()),
+        remote_root: Some("/my-files".into()),
+    })
+    .unwrap();
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    let id = service.login_gen;
+    service
+        .apply_login_event(LoginEvent::Succeeded { id })
+        .await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::Drive);
+    assert_eq!(state.error.as_deref(), Some("CLI not ready"), "{state:?}");
+}
+
+#[tokio::test]
+async fn begin_login_without_cli_initializes_first() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.begin_login().await;
+    assert!(
+        service.cli.is_some(),
+        "begin_login initializes when the CLI is not ready"
+    );
+}
+
+/// Pump internals and events until `pred` holds, with a generous deadline
+/// (the lib test binary runs many tests concurrently).
+async fn pump_until(
+    service: &mut Service,
+    internal_rx: &mut mpsc::UnboundedReceiver<Internal>,
+    evt_rx: &Receiver<Event>,
+    pred: impl Fn(&UiState) -> bool,
+) -> UiState {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut last: Option<UiState> = None;
+    loop {
+        pump_internal(service, internal_rx).await;
+        for ev in evt_rx.try_iter() {
+            if let Event::StateChanged(s) = ev {
+                last = Some(s);
+            }
+        }
+        if last.as_ref().is_some_and(&pred) {
+            return last.unwrap();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "condition never met: {last:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn login_child_exit_success_completes_login() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("linger")));
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.begin_login().await;
+
+    let state = pump_until(&mut service, &mut internal_rx, &evt_rx, |s| {
+        s.screen == Screen::Drive
+    })
+    .await;
+    assert!(!state.busy);
+    assert_eq!(state.screen, Screen::Drive);
+}
+
+#[tokio::test]
+async fn login_child_failure_reports_message() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("error")));
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.begin_login().await;
+
+    let state = pump_until(&mut service, &mut internal_rx, &evt_rx, |s| {
+        !s.busy && s.error.is_some()
+    })
+    .await;
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("not authenticated")),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn login_keyring_failure_gets_dedicated_message() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("keyring")));
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.begin_login().await;
+
+    let state = pump_until(&mut service, &mut internal_rx, &evt_rx, |s| {
+        !s.busy && s.error.is_some()
+    })
+    .await;
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no usable keyring")),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn login_url_read_error_falls_through_to_liveness() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("huge")));
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    // Small caps make the oversized sign-in line overflow the reader:
+    // wait_for_sign_in_url errors, the task falls through to liveness,
+    // the exited child counts as success.
+    service.cli = Some(Arc::new(
+        SubprocessCli::new(mock_cli().into()).with_caps(1024, 1024),
+    ));
+    service.begin_login().await;
+
+    let state = pump_until(&mut service, &mut internal_rx, &evt_rx, |s| {
+        s.screen == Screen::Drive
+    })
+    .await;
+    assert_eq!(state.screen, Screen::Drive);
+}
+
+#[tokio::test]
+async fn liveness_probe_error_keeps_login_alive_until_cancel() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_LIVENESS", Some(Path::new("garbage")));
+    let (mut service, evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.begin_login().await;
+
+    // Let at least one liveness poll run (2 s interval): the probe fails
+    // with a parse error, which must only be logged.
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    pump_internal(&mut service, &mut internal_rx).await;
+    assert!(service.state.busy, "login still pending after failed probe");
+    service.cancel_login();
+    assert!(!service.state.busy);
+    let _ = evt_rx;
+}
+
+#[tokio::test]
+async fn cli_missing_update_relocates_to_new_binary() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    rusty_drive::settings::save(&Settings {
+        cli_path: None,
+        local_root: Some(local.display().to_string()),
+        remote_root: Some("/my-files".into()),
+    })
+    .unwrap();
+    // The service currently runs script A; RD_CLI_PATH now points at B.
+    let script_b = write_exec_script(
+        temp.path(),
+        "mock-b",
+        &std::fs::read_to_string(mock_cli()).unwrap(),
+    );
+    env.set("RD_CLI_PATH", Some(&script_b));
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    let generation = service.sync_gen;
+
+    let mut update = SyncUpdate::new(SyncStatus::Error, "CLI vanished", false);
+    update.cli_missing = true;
+    service.apply_sync_update(update.with_gen(generation)).await;
+
+    assert_eq!(
+        service.cli.as_ref().unwrap().path(),
+        script_b.as_path(),
+        "CLI relocated to the newly located binary"
+    );
+    assert!(service.sync_loop.is_some(), "sync loop restarted with B");
+    service.stop_sync_loop().await;
+}
+
+// ---------- sync loop edge paths ----------
+
+/// Spawn the sync loop on its own thread with the mock CLI, returning the
+/// hint sender, shutdown watch, update receiver, and join handle.
+fn spawn_loop(
+    local: PathBuf,
+    remote: &'static str,
+) -> (
+    tokio::sync::mpsc::UnboundedSender<Hint>,
+    tokio::sync::watch::Sender<bool>,
+    mpsc::UnboundedReceiver<Internal>,
+    std::thread::JoinHandle<()>,
+) {
+    let cli = Arc::new(SubprocessCli::new(mock_cli().into()));
+    let (upd_tx, upd_rx) = mpsc::unbounded_channel::<Internal>();
+    let (hint_tx, hint_rx) = mpsc::unbounded_channel::<Hint>();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let hint_for_loop = hint_tx.clone();
+    let thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(sync_loop(
+            cli,
+            local,
+            RemotePath::parse(remote).unwrap(),
+            upd_tx,
+            1,
+            hint_for_loop,
+            hint_rx,
+            shutdown_rx,
+        ));
+    });
+    (hint_tx, shutdown_tx, upd_rx, thread)
+}
+
+/// Collect updates until `pred` holds or the deadline passes.
+fn collect_until(
+    upd_rx: &mut mpsc::UnboundedReceiver<Internal>,
+    pred: impl Fn(&rusty_drive::service::sync::SyncUpdate) -> bool,
+) -> Option<rusty_drive::service::sync::SyncUpdate> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        while let Ok(msg) = upd_rx.try_recv() {
+            if let Internal::Sync(u) = msg {
+                if pred(&u) {
+                    return Some(u);
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tokio::test]
+async fn sync_loop_migrates_legacy_state_db() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(local.join(".pdw-tmp")).unwrap();
+    rusty_drive_sync::state::StateDb::open(&local.join(".pdw-tmp").join("state.db")).unwrap();
+
+    let (_hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = _hint_tx.send(Hint::Sync);
+    let settled = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Running)
+        .expect("loop never settled");
+    assert_eq!(settled.generation, 1);
+
+    let pdir = rusty_drive::xdg::pair_dir(&local.display().to_string(), "/my-files");
+    assert!(
+        pdir.join("state.db").exists(),
+        "state db migrated to pair dir"
+    );
+    assert!(
+        !local.join(".pdw-tmp").join("state.db").exists(),
+        "legacy db moved away"
+    );
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_reports_state_db_open_failure() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let pdir = rusty_drive::xdg::pair_dir(&local.display().to_string(), "/my-files");
+    // A directory squatting on the db path makes open fail: the loop must
+    // report it and exit instead of retrying forever.
+    std::fs::create_dir_all(pdir.join("state.db")).unwrap();
+
+    let (_hint_tx, _shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let update = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Error)
+        .expect("db failure never reported");
+    assert!(
+        update
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Cannot open state database")),
+        "{update:?}"
+    );
+    thread.join().expect("loop exits after the db failure");
+}
+
+#[tokio::test]
+async fn sync_loop_reports_progress_during_apply() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("a.txt"), b"hello").unwrap();
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync);
+    let progress = collect_until(&mut upd_rx, |u| {
+        u.phase == Some(SyncPhase::Apply)
+            && u.detail.as_deref().is_some_and(|d| d.contains("Applying"))
+    })
+    .expect("apply progress never published");
+    assert!(
+        progress
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Applying")),
+        "{progress:?}"
+    );
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_continues_on_false_shutdown_signal() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync); // skip the 30 s initial delay
+    let settled =
+        collect_until(&mut upd_rx, |u| u.status == SyncStatus::Running).expect("loop never ran");
+    assert_eq!(settled.generation, 1);
+
+    // The watch only notifies on value changes: flip true then false so a
+    // change carrying false arrives. A false shutdown signal must keep the
+    // loop running (both the sleep arm and the in-pass arm continue).
+    for _ in 0..3 {
+        let _ = shutdown_tx.send(true);
+        let _ = shutdown_tx.send(false);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(!thread.is_finished(), "false signal must not stop the loop");
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_sleeps_and_repasses_after_a_hint_pass() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+
+    // The first pass is hint-driven; afterwards the timer sleep arm must
+    // fire (IDLE_INTERVAL) and produce a second pass without any hint.
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync);
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    let mut running_updates = 0usize;
+    while running_updates < 2 {
+        while let Ok(msg) = upd_rx.try_recv() {
+            if let Internal::Sync(u) = msg {
+                if u.status == SyncStatus::Running && u.generation == 1 {
+                    running_updates += 1;
+                }
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second (timer-driven) pass never ran: {running_updates}/2"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_pauses_on_missing_local_root() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root"); // never created
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync); // skip the 30 s initial delay
+    let update = collect_until(&mut upd_rx, |u| {
+        u.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Local folder is missing"))
+    })
+    .expect("missing root never reported");
+    assert_eq!(update.status, SyncStatus::Paused);
+    // The loop is paused (no timer retries): shutdown ends it.
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_coalesces_queued_hints() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    // Two hints queued while the loop sleeps: the drain path applies both.
+    let _ = hint_tx.send(Hint::Sync);
+    let _ = hint_tx.send(Hint::Sync);
+    let settled = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Running)
+        .expect("loop never settled");
+    assert_eq!(settled.generation, 1);
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}

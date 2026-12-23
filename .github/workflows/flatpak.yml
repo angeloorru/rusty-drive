@@ -59,16 +59,26 @@ jobs:
             SHA="${{ github.sha }}"
             REPO="https://github.com/${{ github.repository }}"
           fi
-          # The read-only token also covers public fork PRs; a private
-          # fork would need a dedicated token and is out of scope.
-          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          # The manifest URL stays plain: the build step below
+          # authenticates github.com fetches with the job token.
           sed -i "s|url: .*|url: ${REPO}|" build-aux/io.github.angeloorru.rusty-drive.yml
           sed -i "s|tag: .*|commit: ${SHA}|" build-aux/io.github.angeloorru.rusty-drive.yml
 
       # --repo runs the export stage, so desktop file and metainfo
       # problems fail here, not at release time.
+      #
+      # flatpak-builder clones the manifest's git source itself. The repo
+      # may be private, so the anonymous clone would fail; give git the
+      # job token for github.com only (flathub is untouched, the URL in
+      # logs stays clean). The token has contents: read, exactly what a
+      # clone needs, and the same setup keeps working once the repo is
+      # public.
       - name: Build the flatpak
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          git config --global http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --force-clean --disable-rofiles-fuse \
             --install-deps-from=flathub --repo=repo builddir \

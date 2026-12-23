@@ -407,3 +407,81 @@ async fn flatpak_host_spawn_missing_launcher_errors() {
     let err = cli.info(&RemotePath::root()).await.unwrap_err();
     assert!(matches!(err, Error::Launch(_)), "got: {err:?}");
 }
+
+#[tokio::test]
+async fn login_long_newline_terminated_line_is_bounded_error() {
+    let cli = mock_cli("login-long-line").with_caps(1024, 1024);
+    let mut attempt = cli.login().await.unwrap();
+    let err = attempt.wait_for_sign_in_url().await.unwrap_err();
+    assert!(matches!(err, Error::OutputOverflow(1024)), "got: {err:?}");
+}
+
+#[tokio::test]
+async fn login_strips_crlf_before_url_extraction() {
+    let cli = mock_cli("login-crlf");
+    let mut attempt = cli.login().await.unwrap();
+    let url = attempt.wait_for_sign_in_url().await.unwrap();
+    assert_eq!(
+        url.as_deref(),
+        Some("https://account.proton.me/login?crlf=1")
+    );
+}
+
+#[tokio::test]
+async fn login_finds_url_in_unterminated_trailing_line() {
+    let cli = mock_cli("login-cr-no-newline");
+    let mut attempt = cli.login().await.unwrap();
+    let url = attempt.wait_for_sign_in_url().await.unwrap();
+    assert_eq!(url.as_deref(), Some("https://account.proton.me/login?cr=1"));
+}
+
+#[tokio::test]
+async fn login_without_url_exhausts_output_and_returns_none() {
+    let cli = mock_cli("login-empty");
+    let mut attempt = cli.login().await.unwrap();
+    assert_eq!(attempt.wait_for_sign_in_url().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn login_survives_stderr_closing_before_stdout() {
+    let cli = mock_cli("login-stderr-closed");
+    let mut attempt = cli.login().await.unwrap();
+    let url = attempt.wait_for_sign_in_url().await.unwrap();
+    assert_eq!(
+        url.as_deref(),
+        Some("https://account.proton.me/login?closed=1")
+    );
+}
+
+#[tokio::test]
+async fn drain_stashes_url_for_later_wait() {
+    let cli = mock_cli("login-linger");
+    let mut attempt = cli.login().await.unwrap();
+    attempt.drain().await;
+    let url = attempt.wait_for_sign_in_url().await.unwrap();
+    assert_eq!(
+        url.as_deref(),
+        Some("https://account.proton.me/login?mock=1")
+    );
+}
+
+#[tokio::test]
+async fn drain_overlong_stdout_line_stops_consuming_stdout() {
+    let cli = mock_cli("login-huge-line").with_caps(1024, 1024);
+    let mut attempt = cli.login().await.unwrap();
+    attempt.drain().await;
+    // Stdout was dropped at the first overlong line; no URL was stashed.
+    assert_eq!(attempt.wait_for_sign_in_url().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn wait_exit_gives_up_on_pipes_held_open_after_exit() {
+    let cli = mock_cli("login-orphan-pipe");
+    let done = tokio::time::timeout(Duration::from_secs(15), async {
+        let attempt = cli.login().await.unwrap();
+        attempt.wait_exit().await.unwrap()
+    })
+    .await
+    .expect("wait_exit never gave up on the open pipes");
+    assert!(done.success, "exit 0 with open pipes is still a success");
+}

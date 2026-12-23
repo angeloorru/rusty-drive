@@ -125,3 +125,20 @@ fn display_messages_are_stable() {
     assert!(e.to_string().contains("boom"), "{}", e);
     assert_eq!(Error::Timeout.to_string(), "Operation timed out");
 }
+
+#[test]
+fn error_kind_display_names_are_stable() {
+    use rusty_drive_core::CliErrorKind as K;
+    let cases = [
+        (K::NotAuthenticated, "not authenticated"),
+        (K::Keyring, "keyring"),
+        (K::Offline, "offline"),
+        (K::Throttled, "throttled"),
+        (K::Quota, "quota"),
+        (K::NotFound, "not found"),
+        (K::Generic, "unknown"),
+    ];
+    for (kind, text) in cases {
+        assert_eq!(kind.to_string(), text);
+    }
+}

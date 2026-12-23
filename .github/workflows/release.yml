@@ -52,8 +52,15 @@ jobs:
           python3 build-aux/flatpak-cargo-generator.py Cargo.lock -o /tmp/cargo-sources.json
           diff -u build-aux/cargo-sources.json /tmp/cargo-sources.json
 
+      # Same as flatpak CI: the manifest's git source is cloned by
+      # flatpak-builder itself, so give git the job token for github.com
+      # (the repo may be private; flathub is untouched).
       - name: Build the flatpak
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          git config --global http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --force-clean --disable-rofiles-fuse \
             --install-deps-from=flathub --repo=repo builddir \

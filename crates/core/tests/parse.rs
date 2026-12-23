@@ -258,3 +258,23 @@ fn transfer_summary_rejects_wrong_shapes() {
     assert!(transfer_summary(&json!({"skipped": [{"name": "a"}]})).is_ok());
     assert!(transfer_summary(&json!({"transferred": 3})).is_ok());
 }
+
+#[test]
+fn transfer_summary_without_operation_field_parses() {
+    let v = serde_json::json!({"transferredItems": 2, "transferredBytes": 10});
+    let summary = rusty_drive_core::parse::transfer_summary(&v).unwrap();
+    assert_eq!(summary.operation, None);
+    assert_eq!(summary.transferred_items, 2);
+    assert_eq!(summary.transferred_bytes, 10);
+}
+
+#[test]
+fn schema_errors_name_the_json_kind() {
+    use rusty_drive_core::parse;
+    let err = parse::node(&serde_json::json!(true)).unwrap_err();
+    assert!(err.to_string().contains("a boolean"), "{err}");
+    let err = parse::node(&serde_json::json!(42)).unwrap_err();
+    assert!(err.to_string().contains("a number"), "{err}");
+    let err = parse::nodes(&serde_json::json!("nope")).unwrap_err();
+    assert!(err.to_string().contains("a string"), "{err}");
+}

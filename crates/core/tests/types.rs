@@ -54,3 +54,41 @@ fn transfer_summary_ok_means_no_failures() {
     });
     assert!(!s.ok());
 }
+
+#[test]
+fn every_strategy_variant_renders_its_arg() {
+    use rusty_drive_core::{
+        DownloadFileStrategy, DownloadFolderStrategy, UploadFileStrategy, UploadFolderStrategy,
+    };
+    for (v, arg) in [
+        (UploadFileStrategy::CreateNewRevision, "create-new-revision"),
+        (UploadFileStrategy::Rename, "rename"),
+        (UploadFileStrategy::Replace, "replace"),
+        (UploadFileStrategy::Skip, "skip"),
+    ] {
+        assert_eq!(v.as_arg(), arg);
+    }
+    for (v, arg) in [
+        (UploadFolderStrategy::Merge, "merge"),
+        (UploadFolderStrategy::Rename, "rename"),
+        (UploadFolderStrategy::Replace, "replace"),
+        (UploadFolderStrategy::Skip, "skip"),
+    ] {
+        assert_eq!(v.as_arg(), arg);
+    }
+    for (v, arg) in [
+        (DownloadFileStrategy::Rename, "rename"),
+        (DownloadFileStrategy::Remove, "remove"),
+        (DownloadFileStrategy::Skip, "skip"),
+    ] {
+        assert_eq!(v.as_arg(), arg);
+    }
+    for (v, arg) in [
+        (DownloadFolderStrategy::Merge, "merge"),
+        (DownloadFolderStrategy::Rename, "rename"),
+        (DownloadFolderStrategy::Remove, "remove"),
+        (DownloadFolderStrategy::Skip, "skip"),
+    ] {
+        assert_eq!(v.as_arg(), arg);
+    }
+}

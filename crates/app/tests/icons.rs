@@ -153,3 +153,53 @@ fn icon_set_maps_statuses_and_dark_variants() {
         assert!(!set.for_status(status, false).is_empty(), "{status:?}");
     }
 }
+
+#[test]
+fn decoder_rejects_nonzero_reserved_and_zero_count() {
+    // Reserved field must be zero.
+    let mut bytes = ico(1, 1, &[1, 2, 3, 4]);
+    bytes[0] = 1;
+    assert_eq!(decode_ico(&bytes), Err(Error::Unsupported));
+    // Entry count must be nonzero.
+    let mut bytes = ico(1, 1, &[1, 2, 3, 4]);
+    bytes[4] = 0;
+    bytes[5] = 0;
+    assert_eq!(decode_ico(&bytes), Err(Error::Unsupported));
+}
+
+#[test]
+fn decoder_treats_zero_height_as_256() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // reserved, kind, count=1
+    bytes.extend_from_slice(&[1, 0, 0, 0, 0, 0, 32, 0]); // 1 wide, height byte 0
+    bytes.extend_from_slice(&((40 + 1024) as u32).to_le_bytes()); // entry size
+    bytes.extend_from_slice(&22u32.to_le_bytes()); // data offset
+    bytes.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER size
+    bytes.extend_from_slice(&1i32.to_le_bytes()); // width
+    bytes.extend_from_slice(&512i32.to_le_bytes()); // double height (XOR+AND)
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // planes
+    bytes.extend_from_slice(&32u16.to_le_bytes()); // bpp
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // compression
+    bytes.extend_from_slice(&[0u8; 20]); // rest of BITMAPINFOHEADER
+    bytes.extend_from_slice(&vec![0u8; 1024]); // pixel data
+
+    let decoded = decode_ico(&bytes).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].height, 256);
+}
+
+#[test]
+fn decoder_rejects_short_directory_entries() {
+    let full = ico(1, 1, &[1, 2, 3, 4]);
+    // A valid header whose data area is shorter than a BITMAPINFOHEADER.
+    let short = &full[..22 + 19];
+    assert_eq!(decode_ico(short), Err(Error::Truncated));
+}
+
+#[test]
+fn decoder_rejects_entries_with_missing_pixel_data() {
+    // The entry claims a 2x2 32bpp image but the data stops early.
+    let full = ico(2, 2, &[9u8; 16]);
+    let short = &full[..22 + 40 + 8];
+    assert_eq!(decode_ico(short), Err(Error::Truncated));
+}

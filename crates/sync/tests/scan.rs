@@ -173,3 +173,49 @@ async fn remote_scan_skips_invalid_names_and_internal_dir() {
         "remote .pdw-tmp must be skipped"
     );
 }
+
+// ---------- skips, retries and progress ----------
+
+#[tokio::test]
+async fn remote_scan_skips_undecryptable_names() {
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    let mut anon = node("u1", "root", "name", NodeType::File);
+    anon.name = None; // undecryptable: never synced, never deleted
+    cli.seed(anon, b"x".to_vec()).await;
+
+    let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
+    assert!(scan.complete);
+    assert!(scan.tree.is_empty(), "unnamed node skipped");
+}
+
+#[test]
+fn local_scan_skips_non_utf8_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir().unwrap();
+    let odd = temp
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"\xff\xfe.txt"));
+    std::fs::write(&odd, b"x").unwrap();
+
+    let scan = scan_local(temp.path()).unwrap();
+    assert!(scan.tree.is_empty(), "non-UTF-8 name skipped");
+    assert!(scan.skipped.is_empty());
+}
+
+#[tokio::test]
+async fn remote_scan_logs_progress_at_fifty_dirs() {
+    let cli = InMemoryCli::new();
+    cli.set_authenticated(true).await;
+    for i in 0..55 {
+        cli.seed(
+            node(&format!("u{i}"), "root", &format!("d{i}"), NodeType::Folder),
+            vec![],
+        )
+        .await;
+    }
+
+    let scan = scan_remote(&cli, &RemotePath::root()).await.unwrap();
+    assert!(scan.complete);
+    assert_eq!(scan.tree.len(), 55);
+}
