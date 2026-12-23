@@ -1,3 +1,7 @@
 {
-    "appstream-screenshots-not-mirrored-in-ostree": "Screenshot mirroring happens inside Flathub's own pipeline; the local repo lint cannot mirror them, and this app ships as a standalone bundle anyway."
+    "io.github.angeloorru.rusty-drive": [
+        "appstream-missing-screenshots",
+        "appstream-screenshots-not-mirrored-in-ostree",
+        "appstream-external-screenshot-url"
+    ]
 }

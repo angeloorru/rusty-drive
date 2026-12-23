@@ -71,11 +71,14 @@ jobs:
             --install-deps-from=flathub --repo=repo builddir \
             build-aux/io.github.angeloorru.rusty-drive.yml
 
-      # The same linter Flathub runs on submissions. The screenshot
-      # mirroring exception in build-aux/flathub-lint-exceptions.json
-      # only makes sense inside Flathub's pipeline, which mirrors
-      # screenshots to dl.flathub.org/media after acceptance; local
-      # builds skip the check, and so do we.
+      # The same linter Flathub runs on submissions. The three
+      # catalogue-level screenshot checks in
+      # build-aux/flathub-lint-exceptions.json can only pass inside
+      # Flathub's pipeline, whose builds mirror screenshots to
+      # dl.flathub.org/media (--mirror-screenshots-url); a local repo
+      # build can never satisfy them, so the repo lint skips them.
+      # Note the file is keyed by app id, the only shape
+      # flatpak-builder-lint reads for user exceptions.
       - name: Lint manifest and repo
         run: |
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
