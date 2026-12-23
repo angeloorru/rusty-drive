@@ -30,28 +30,44 @@ Item {
     }
 
     // A selectable card-style option row (radio look): title + subtitle
-    // with a checked indicator, theme-aware hover and selected states.
-    // Disabled rows render greyed out.
-    component RemoteOption: Button {
+    // with a checked indicator. Plain items only, so the exact metrics are
+    // ours: no control style can override the layout (native styles
+    // reposition button content themselves).
+    component RemoteOption: Rectangle {
         id: option
         width: parent.width
-        padding: 14
-        hoverEnabled: true
+        height: optionRow.implicitHeight + 20
+        radius: 8
         property bool selected: false
+        property bool selectable: true
         property string title: ""
         property string subtitle: ""
+        signal clicked()
 
-        background: Rectangle {
-            radius: 8
-            color: option.selected ? theme.accentBg
-                 : option.hovered ? theme.hoverBg
-                 : "transparent"
-            border.width: 1
-            border.color: option.selected ? theme.accent : theme.border
-        }
-        contentItem: Row {
+        color: option.selected ? theme.accentBg
+             : option.hovered ? theme.hoverBg
+             : "transparent"
+        border.width: 1
+        border.color: option.selected ? theme.accent : theme.border
+
+        property bool hovered: optionMouse.containsMouse
+
+        MouseArea {
+            id: optionMouse
             anchors.fill: parent
+            enabled: option.selectable
+            hoverEnabled: true
+            cursorShape: option.selectable ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: option.clicked()
+        }
+
+        Row {
+            id: optionRow
+            // Exact gap between the card's left edge and the radio dot.
+            x: 12
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 12
+            opacity: option.selectable ? 1 : 0.6
             Rectangle {
                 width: 18
                 height: 18
@@ -71,12 +87,12 @@ Item {
             }
             Column {
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 30 - parent.spacing
+                width: option.width - 12 - 18 - 2 * parent.spacing
                 spacing: 2
                 Label {
                     text: option.title
                     font.bold: true
-                    color: option.enabled ? theme.text : theme.muted
+                    color: option.selectable ? theme.text : theme.muted
                     width: parent.width
                     wrapMode: Text.WordWrap
                 }
@@ -158,7 +174,7 @@ Item {
                     wrapMode: Text.WordWrap
                     color: theme.muted
                     font.pixelSize: 12
-                    text: qsTr("Files you add or change here sync with the cloud.")
+                    text: qsTr("Files you add or change here sync with the cloud")
                 }
                 Row {
                     width: parent.width
@@ -193,29 +209,33 @@ Item {
                     wrapMode: Text.WordWrap
                     color: theme.muted
                     font.pixelSize: 12
-                    text: qsTr("Everything in your cloud drive stays mirrored.")
+                    text: qsTr("Everything in your cloud drive stays mirrored")
                 }
-                // The option cards sit slightly inset from the form card
-                // edges so they never read as attached to the container.
+                // The option cards span the full form width; the gap is
+                // inside each card (see RemoteOption's leftPadding).
                 Column {
-                    width: parent.width - 16
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
                     spacing: 8
+                    // A touch more air above the first card.
+                    Item {
+                        width: 1
+                        height: 6
+                    }
                     RemoteOption {
                         width: parent.width
                         selected: form.remotePath === "/my-files"
                         title: qsTr("My entire drive (My Files)")
-                        subtitle: qsTr("Syncs everything in your cloud drive.")
+                        subtitle: qsTr("Syncs everything in your cloud drive")
                         onClicked: form.remoteEdited("/my-files")
                     }
                     RemoteOption {
                         width: parent.width
-                        enabled: false // selective sync is not available yet
+                        selectable: false // selective sync is not available yet
                         selected: form.remotePath !== "/my-files"
                         title: qsTr("A folder inside My Files")
                         subtitle: form.remotePath !== "/my-files"
                             ? form.remotePath // legacy pair: show its value
-                            : qsTr("Selective sync is coming soon.")
+                            : qsTr("Selective sync is coming soon")
                     }
                 }
             }

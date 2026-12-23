@@ -6,6 +6,13 @@ ApplicationWindow {
     id: window
     width: 920
     height: 640
+    // Fixed-size window: resizing edges and the maximize button are off.
+    minimumWidth: 920
+    maximumWidth: 920
+    minimumHeight: 640
+    maximumHeight: 640
+    flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+           | Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint
     visible: !controller.startMinimized || !controller.trayAvailable
     title: qsTr("Rusty Drive")
 
