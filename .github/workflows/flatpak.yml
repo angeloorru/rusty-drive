@@ -71,14 +71,18 @@ jobs:
             --install-deps-from=flathub --repo=repo builddir \
             build-aux/io.github.angeloorru.rusty-drive.yml
 
-      # The same linter Flathub runs on submissions.
+      # The same linter Flathub runs on submissions. The screenshot
+      # mirroring exception in build-aux/flathub-lint-exceptions.json
+      # only makes sense inside Flathub's pipeline, which mirrors
+      # screenshots to dl.flathub.org/media after acceptance; local
+      # builds skip the check, and so do we.
       - name: Lint manifest and repo
         run: |
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
             manifest build-aux/io.github.angeloorru.rusty-drive.yml
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
-            repo repo
+            repo --exceptions --user-exceptions build-aux/flathub-lint-exceptions.json repo
 
       # A single-file bundle anyone can install with
       # `flatpak install rusty-drive.flatpak` - no store needed.

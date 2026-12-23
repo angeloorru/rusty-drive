@@ -53,6 +53,15 @@
 
   <content_rating type="oars-1.1" />
 
+  <screenshots>
+    <screenshot type="default">
+      <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/sign-in.png</image>
+    </screenshot>
+    <screenshot>
+      <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/cli-view.png</image>
+    </screenshot>
+  </screenshots>
+
   <releases>
     <release version="0.1.0" date="2026-12-22" />
   </releases>
