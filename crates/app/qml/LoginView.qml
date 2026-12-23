@@ -218,12 +218,16 @@ Item {
                 }
 
                 // ---- Primary action ----
+                // Never disabled: while a sign-in attempt waits it
+                // becomes Cancel, which aborts the attempt and returns
+                // the button to Sign in.
                 Button {
                     width: parent.width
-                    text: qsTr("Sign in")
+                    text: root.ui.busy ? qsTr("Cancel") : qsTr("Sign in")
                     highlighted: true
-                    enabled: !root.ui.busy
-                    onClicked: root.appController.beginLogin()
+                    onClicked: root.ui.busy
+                        ? root.appController.cancelLogin()
+                        : root.appController.beginLogin()
                 }
 
                 // ---- Waiting for the browser sign-in ----
@@ -258,7 +262,7 @@ Item {
                                     wrapMode: Text.WordWrap
                                 }
                                 Text {
-                                    text: qsTr("Finish signing in in the browser window that opened. The sign-in stays open for up to 5 minutes.")
+                                    text: qsTr("Finish signing in in the browser window that opened. The sign-in stays open for up to 5 minutes. Closed the browser? Click Cancel, then sign in again.")
                                     font.pixelSize: 12
                                     color: theme.muted
                                     width: parent.width
@@ -266,18 +270,11 @@ Item {
                                 }
                             }
                         }
-                        Row {
-                            width: parent.width
-                            spacing: 8
-                            Button {
-                                visible: !!root.ui.login_url
-                                text: qsTr("Open sign-in page")
-                                onClicked: root.appController.openLoginUrl()
-                            }
-                            Button {
-                                text: qsTr("Cancel")
-                                onClicked: root.appController.cancelLogin()
-                            }
+                        // Cancel lives on the primary button while busy.
+                        Button {
+                            visible: !!root.ui.login_url
+                            text: qsTr("Open sign-in page")
+                            onClicked: root.appController.openLoginUrl()
                         }
                     }
                 }
