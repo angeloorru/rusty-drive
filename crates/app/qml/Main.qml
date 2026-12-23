@@ -66,6 +66,31 @@ ApplicationWindow {
                 console.error("views smoke: busy login view failed to create")
                 allOk = false
             }
+            // The status card variants exercise the state-derived
+            // bindings (spinner, check, problem headings, path line)
+            // plus the paused restore row and the autostart footer.
+            var driveStates = [
+                { status: "running", settled: true, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", last_result: "Up to date",
+                  autostart: true },
+                { status: "syncing", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", last_result: "Scanning…" },
+                { status: "paused", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", emptied: true,
+                  last_result: "Local folder is empty" },
+                { status: "offline", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", last_result: "Offline" }
+            ]
+            for (var d = 0; d < driveStates.length; d++) {
+                window.appState = { sync: driveStates[d] }
+                var driveObj = driveComp.createObject(window, {})
+                if (driveObj) {
+                    driveObj.destroy()
+                } else {
+                    console.error("views smoke: drive state " + d + " failed to create")
+                    allOk = false
+                }
+            }
             window.appState = {}
             console.log(allOk ? "views smoke OK" : "views smoke FAILED")
             Qt.exit(allOk ? 0 : 1)

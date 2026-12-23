@@ -19,6 +19,34 @@ Item {
     property bool changePanelVisible: false
     // Problem states show the warning glyph instead of a green check.
     property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused"
+    // One-word heading for the status card: problem states name the
+    // problem, the rest follow the pass state.
+    property string statusWord: {
+        if (root.isProblem) {
+            switch (root.sync.status) {
+            case "offline": return qsTr("Offline")
+            case "paused": return qsTr("Sync paused")
+            case "error": return qsTr("Sync error")
+            default: return qsTr("Attention needed") // warning
+            }
+        }
+        return root.sync.settled ? qsTr("Synchronized") : qsTr("Syncing")
+    }
+    // "Syncing into: /home/..." path line; problem states show
+    // "<state>: <path>" instead.
+    property string pathLine: {
+        var local = root.sync.local_root || "?"
+        if (root.isProblem)
+            return qsTr("%1: %2").arg(root.statusWord).arg(local)
+        return root.sync.settled
+            ? qsTr("Synchronized into: %1").arg(local)
+            : qsTr("Syncing into: %1").arg(local)
+    }
+    // Round spinner while a pass is in flight (or its settle confirm is
+    // pending); green check once the state is verified settled.
+    property bool showSpinner: !root.isProblem && !root.sync.settled
+        && (root.sync.status === "running" || root.sync.status === "syncing")
+    property bool showCheck: !root.isProblem && root.sync.settled
 
     // The OS folder picker (freedesktop portal) returns through the
     // controller; copy the picked folder into the form.
@@ -308,129 +336,181 @@ Item {
         anchors.fill: parent
         color: "transparent"
 
-        Column {
-            anchors.centerIn: parent
-            spacing: 16
-            width: 460
+        // Same Flickable + card pattern as the sign-in and CLI views.
+        Flickable {
+            anchors.fill: parent
+            contentWidth: Math.max(width, 600)
+            contentHeight: statusCard.y + statusCard.height + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
 
-            Text {
-                text: root.isProblem ? "⚠" : "✓"
-                font.pixelSize: 48
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: root.isProblem ? theme.error : theme.ok
-            }
-            Text {
-                text: qsTr("Syncing")
-                font.pixelSize: 22
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: theme.text
-            }
-            Text {
-                text: (root.sync.local_root || "?") + "  ⇄  " + (root.sync.remote_root || "?")
-                elide: Text.ElideMiddle
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                color: theme.muted
-            }
-            SelectableText {
-                theme: root.theme
-                text: root.sync.last_result || ""
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                color: root.isProblem ? theme.error : theme.muted
-            }
-            SelectableText {
-                theme: root.theme
-                visible: !!root.ui.error
-                text: root.ui.error || ""
-                color: theme.error
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            // Local folder scanned empty: ask the user before deleting
-            // anything in the cloud.
-            Row {
-                visible: root.sync.status === "paused" && !!root.sync.emptied
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Restore from cloud")
-                    highlighted: true
-                    onClicked: root.appController.restoreFromCloud()
-                }
-                Button {
-                    text: qsTr("I deleted everything")
-                    onClicked: root.appController.confirmLocalDeletion()
-                }
-            }
-
-            // CLI freshness notice: the wrapper's tested CLI version is
-            // compiled in; warn when the installed CLI differs.
             Rectangle {
-                visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
-                width: parent.width
-                radius: 6
-                color: root.ui.cli_freshness === "outdated" ? theme.errorBg : theme.warnBg
-                border.color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                id: statusCard
+                anchors.top: parent.top
+                anchors.topMargin: 36
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 560
+                // Anchors do not size the parent, so without this the
+                // card would collapse to zero height and its background
+                // and border would never render.
+                height: statusColumn.implicitHeight + 64
+                radius: 12
+                color: theme.card
+                border.color: theme.border
+                border.width: 1
+
                 Column {
-                    anchors.margins: 10
+                    id: statusColumn
                     anchors.fill: parent
-                    spacing: 6
-                    SelectableText {
-                        theme: root.theme
+                    anchors.margins: 32
+                    spacing: 16
+
+                    Text {
+                        text: root.statusWord
+                        font.pixelSize: 24
+                        font.bold: true
+                        color: theme.text
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
-                        text: root.ui.cli_freshness === "outdated"
-                            ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                            : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                     }
-                    Button {
-                        visible: root.ui.cli_freshness === "outdated"
+                    // State glyph under the heading: round spinner while
+                    // a pass runs, check once settled, warning glyph for
+                    // problem states.
+                    BusyIndicator {
+                        visible: root.showSpinner
+                        running: root.showSpinner
+                        width: 48
+                        height: 48
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: qsTr("Open download page")
-                        onClicked: root.appController.openDownloadPage()
                     }
-                }
-            }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Sync now")
-                    onClicked: root.appController.syncNow()
-                }
-                Button {
-                    text: qsTr("Open folder")
-                    onClicked: root.appController.openLocalFolder()
-                }
-            }
-            CheckBox {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Start at login")
-                checked: !!root.sync.autostart
-                onToggled: root.appController.setAutostart(checked)
-            }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Change…")
-                    onClicked: {
-                        root.appController.clearError()
-                        root.pendingLocalPath = root.sync.local_root || ""
-                        root.pendingRemotePath = root.sync.remote_root || "/my-files"
-                        root.changePanelVisible = true
+                    Text {
+                        visible: root.showCheck || root.isProblem
+                        text: root.isProblem ? "⚠" : "✓"
+                        font.pixelSize: 48
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: root.isProblem ? theme.error : theme.ok
                     }
-                }
-                Button {
-                    text: qsTr("Sign out")
-                    onClicked: root.appController.signOut()
-                }
-                Button {
-                    text: qsTr("Quit")
-                    onClicked: root.appController.requestQuit()
+                    SelectableText {
+                        theme: root.theme
+                        text: root.pathLine
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        color: theme.muted
+                    }
+                    SelectableText {
+                        theme: root.theme
+                        visible: !!root.ui.error
+                        text: root.ui.error || ""
+                        color: theme.error
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    // Local folder scanned empty: ask the user before deleting
+                    // anything in the cloud.
+                    Row {
+                        visible: root.sync.status === "paused" && !!root.sync.emptied
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        Button {
+                            text: qsTr("Restore from cloud")
+                            highlighted: true
+                            onClicked: root.appController.restoreFromCloud()
+                        }
+                        Button {
+                            text: qsTr("I deleted everything")
+                            onClicked: root.appController.confirmLocalDeletion()
+                        }
+                    }
+
+                    // CLI freshness notice: the wrapper's tested CLI version is
+                    // compiled in; warn when the installed CLI differs.
+                    Rectangle {
+                        visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
+                        width: parent.width
+                        radius: 6
+                        color: root.ui.cli_freshness === "outdated" ? theme.errorBg : theme.warnBg
+                        border.color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                        Column {
+                            anchors.margins: 10
+                            anchors.fill: parent
+                            spacing: 6
+                            SelectableText {
+                                theme: root.theme
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                                text: root.ui.cli_freshness === "outdated"
+                                    ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                                    : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            }
+                            Button {
+                                visible: root.ui.cli_freshness === "outdated"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("Open download page")
+                                onClicked: root.appController.openDownloadPage()
+                            }
+                        }
+                    }
+                    // Compact action rows: Sync now is the one primary,
+                    // everything else stays a standard secondary button.
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        Button {
+                            text: qsTr("Sync now")
+                            highlighted: true
+                            onClicked: root.appController.syncNow()
+                        }
+                        Button {
+                            text: qsTr("Open folder")
+                            onClicked: root.appController.openLocalFolder()
+                        }
+                    }
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        Button {
+                            text: qsTr("Change sync folder")
+                            onClicked: {
+                                root.appController.clearError()
+                                root.pendingLocalPath = root.sync.local_root || ""
+                                root.pendingRemotePath = root.sync.remote_root || "/my-files"
+                                root.changePanelVisible = true
+                            }
+                        }
+                        Button {
+                            text: qsTr("Sign out")
+                            onClicked: root.appController.signOut()
+                        }
+                        Button {
+                            text: qsTr("Quit")
+                            onClicked: root.appController.requestQuit()
+                        }
+                    }
+
+                    // Footer: the start-at-login setting, small and muted.
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: theme.border
+                    }
+                    CheckBox {
+                        text: qsTr("Start at login")
+                        checked: !!root.sync.autostart
+                        font.pixelSize: 12
+                        // Clicking to check the box focuses the control,
+                        // and the Plasma style then draws its focus ring
+                        // around the label, which reads as an underline.
+                        // This is a pointer-only footer setting, so drop
+                        // focus (and with it the ring).
+                        focusPolicy: Qt.NoFocus
+                        // Only the label is muted; the indicator keeps
+                        // the regular palette colors (Fusion reads the
+                        // label from palette.windowText).
+                        palette.windowText: theme.muted
+                        onToggled: root.appController.setAutostart(checked)
+                    }
                 }
             }
         }
