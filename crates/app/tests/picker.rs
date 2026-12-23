@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use rusty_drive::picker::{PickKind, first_uri};
+use rusty_drive::picker::{PickKind, first_uri, portal_open_options};
 use rusty_drive::url::file_url_to_path;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -20,6 +20,23 @@ fn file_picks_are_single_file_mode() {
     let (directory, title) = PickKind::File.portal_options();
     assert!(!directory);
     assert_eq!(title, "Choose the CLI binary");
+}
+
+#[test]
+fn folder_picks_send_a_typed_empty_choices_list() {
+    let options = portal_open_options(PickKind::Folder);
+    let choices = options.get("choices").expect("folder picks send choices");
+    assert_eq!(choices.value_signature().to_string(), "a(ssa(ss)s)");
+    match choices {
+        Value::Array(items) => assert!(items.is_empty()),
+        _ => panic!("choices must be an array"),
+    }
+}
+
+#[test]
+fn file_picks_do_not_send_choices() {
+    let options = portal_open_options(PickKind::File);
+    assert!(!options.contains_key("choices"));
 }
 
 /// Build a portal results map with an optional `uris` string array.

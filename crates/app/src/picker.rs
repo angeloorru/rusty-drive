@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use futures::StreamExt;
+use zbus::zvariant::{Array, Signature, Value};
 
 /// Outcome of one pick: `Ok(Some(path))` picked a path, `Ok(None)` the
 /// user cancelled, `Err(message)` the picker could not run.
@@ -36,6 +37,31 @@ impl PickKind {
             Self::File => (false, "Choose the CLI binary"),
         }
     }
+}
+
+/// Options map for the portal `OpenFile` call. Folder picks send an empty
+/// `choices` list on purpose: the KDE backend routes "directory with no
+/// choices" through a QFileDialog whose create-folder action is hidden by
+/// design, while its own dialog (which the choices option forces) keeps
+/// that action visible. An empty list adds no widgets to the dialog.
+#[doc(hidden)]
+pub fn portal_open_options(kind: PickKind) -> HashMap<&'static str, Value<'static>> {
+    let (directory, _) = kind.portal_options();
+    let mut options = HashMap::new();
+    options.insert("directory", Value::from(directory));
+    options.insert("multiple", Value::from(false));
+    options.insert("modal", Value::from(false));
+    if kind == PickKind::Folder {
+        // An empty choices list keeps the KDE backend on its own dialog
+        // (which keeps the create-folder action) instead of the QFileDialog
+        // branch that hides it. The signature matches the pre-v4 form the
+        // KDE backend still validates against; backends that expect the
+        // newer form ignore a mismatching choices option rather than fail.
+        let choice = Signature::try_from("(ssa(ss)s)")
+            .expect("static portal choice signature parses");
+        options.insert("choices", Value::Array(Array::new(&choice)));
+    }
+    options
 }
 
 /// Open the OS picker for `kind` on a background thread and send the
@@ -74,15 +100,24 @@ async fn portal_pick(kind: PickKind) -> PickerResult {
     .await
     .map_err(|e| format!("cannot open the system picker: {e}"))?;
 
-    let (directory, title) = kind.portal_options();
-    let mut options = HashMap::<&str, zbus::zvariant::Value>::new();
-    options.insert("directory", directory.into());
-    options.insert("multiple", false.into());
-    options.insert("modal", false.into());
-    let (handle,): (zbus::zvariant::OwnedObjectPath,) = chooser
-        .call("OpenFile", &("", title, options))
-        .await
-        .map_err(|e| format!("cannot open the system picker: {e}"))?;
+    let (_, title) = kind.portal_options();
+    let mut options = portal_open_options(kind);
+    let handle = match open_file(&chooser, title, &options).await {
+        Ok(handle) => handle,
+        // Backends disagree about the choices signature, and a rejecting
+        // backend fails the whole call, so retry without choices: the
+        // picker must open even if the create-folder action is lost.
+        Err(e)
+            if kind == PickKind::Folder
+                && e.to_string().contains("InvalidArgument") =>
+        {
+            options.remove("choices");
+            open_file(&chooser, title, &options)
+                .await
+                .map_err(|e| format!("cannot open the system picker: {e}"))?
+        }
+        Err(e) => return Err(format!("cannot open the system picker: {e}")),
+    };
 
     let request = zbus::Proxy::new(
         &conn,
@@ -121,6 +156,17 @@ async fn portal_pick(kind: PickKind) -> PickerResult {
         };
     }
     Err("the picker closed unexpectedly".into())
+}
+
+/// One portal `OpenFile` call; returns the request handle path.
+async fn open_file(
+    chooser: &zbus::Proxy<'_>,
+    title: &str,
+    options: &HashMap<&'static str, Value<'static>>,
+) -> zbus::Result<zbus::zvariant::OwnedObjectPath> {
+    let (handle,): (zbus::zvariant::OwnedObjectPath,) =
+        chooser.call("OpenFile", &("", title, options)).await?;
+    Ok(handle)
 }
 
 /// First `file://` URI from the portal's `uris` result array.
