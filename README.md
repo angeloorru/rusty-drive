@@ -46,8 +46,7 @@ system keyring).
 
 ## Installing
 
-Packages are not published yet (the packaging workflow is planned, not
-implemented). The sections below describe the planned release layout.
+The release workflow builds and publishes a signed pacman package, the signed pacman repository on GitHub Pages, and a Flatpak bundle on every `v*` tag; the sections below describe that release layout.
 
 ### Arch Linux
 
