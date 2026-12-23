@@ -13,6 +13,14 @@ client](https://proton.me/download/drive/cli): **all transfers, encryption,
 and authentication are handled by the official client**. This app only adds the
 sync engine, the tray indicator, and the GUI.
 
+## Screenshots
+
+The sign-in view: the whole login flow is handled by the official
+command-line client (browser-based sign-in, session stored in the
+system keyring).
+
+![Sign-in view](resources/screenshots/sign-in.png)
+
 ## Features
 
 - **Two-way sync** of a local folder with any cloud folder (or the
