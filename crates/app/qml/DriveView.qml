@@ -182,8 +182,10 @@ Item {
                     TextField {
                         id: localField
                         width: parent.width - chooseFolderButton.width - parent.spacing
+                        // Match the button beside it so the row is flush.
+                        height: chooseFolderButton.height
                         text: form.localPath
-                        placeholderText: qsTr("e.g. /home/you/Drive")
+                        placeholderText: qsTr("/home/you/Drive")
                         onTextChanged: form.localEdited(text)
                     }
                     Button {
