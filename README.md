@@ -9,7 +9,7 @@ showing the official status icons (synchronized / syncing /
 error, warning, plus the inactive logo when signed out).
 
 It is a wrapper around the official [command-line
-client](https://proton.me/download/drive/cli): **all transfers, encryption,
+client](https://proton.me/download/drive/cli/index.html): **all transfers, encryption,
 and authentication are handled by the official client**. This app only adds the
 sync engine, the tray indicator, and the GUI.
 
@@ -86,10 +86,13 @@ under `$HOME`.
 
 ### Official CLI
 
-The command-line client is never a package dependency. The app records the
-CLI version it was tested against (`cli-tested.txt`) and shows a notice
-in the window when the installed CLI differs, with a link to the
-official download page.
+The CLI is never a package dependency: download it from the
+[official download page](https://proton.me/download/drive/cli/index.html)
+and see Proton's guide on
+[how to use the CLI](https://proton.me/support/drive-cli). The app
+records the CLI version it was tested against (`cli-tested.txt`) and
+shows a notice in the window when the installed CLI differs, with a
+link to the download page.
 
 ## Building
 
@@ -244,7 +247,7 @@ Proton Drive CLI cli-drive@0.9.0+75612299
 Proton Drive SDK js@0.22.2+75612299
 ```
 
-Download: <https://proton.me/download/drive/cli> (binary URL pattern:
+Download: <https://proton.me/download/drive/cli/index.html> (binary URL pattern:
 `https://proton.me/download/drive/cli/0.9.0/linux-x64/proton-drive`).
 
 ## Commands List (from `proton-drive help`)
