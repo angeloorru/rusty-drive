@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
+          sudo apt-get install -y flatpak flatpak-builder dbus
 
       # The Flathub build is offline: cargo-sources.json must list every
       # crate in Cargo.lock with its checksum. Regenerate it and fail if
@@ -88,6 +88,16 @@ jobs:
         run: |
           flatpak build-bundle repo rusty-drive.flatpak \
             io.github.angeloorru.rusty-drive
+
+      # Install the bundle and run the app's offscreen smoke test
+      # inside the sandbox: the bundle must be usable right after
+      # install, with the runtime providing every Qt plugin the app
+      # loads and the manifest permissions allowing it to start.
+      - name: Install and smoke-test the bundle
+        run: |
+          flatpak install --user --noninteractive rusty-drive.flatpak
+          dbus-run-session -- flatpak run --env=QT_QPA_PLATFORM=offscreen \
+            --command=rusty-drive io.github.angeloorru.rusty-drive --smoke-test
 
       - name: Upload bundle
         uses: actions/upload-artifact@v7

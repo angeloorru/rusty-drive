@@ -108,13 +108,24 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -e GPG_SIGNING_KEY -e GPG_SIGNING_KEY_ID archlinux:latest bash -c "
             set -e
-            pacman -Sy --noconfirm --needed base-devel rust git qt6-base qt6-declarative
+            pacman -Sy --noconfirm --needed base-devel rust git qt6-base qt6-declarative dbus
             useradd -m builder
             echo \"\$GPG_SIGNING_KEY\" | su - builder -c 'gpg --batch --import'
             cp /src/build-aux/PKGBUILD /tmp/PKGBUILD
             su - builder -c \"cd /tmp && GPGKEY=\$GPG_SIGNING_KEY_ID makepkg -f --noconfirm --sign\"
             cp /tmp/*.pkg.tar.zst /src/
             cp /tmp/*.pkg.tar.zst.sig /src/
+            # Install the package exactly the way a user would: import the
+            # signing key, let pacman -U resolve the depends against the
+            # container repos (it fails if anything is missing), then run
+            # the app's offscreen smoke test to prove the installed binary
+            # starts and loads its QML tree.
+            echo \"\$GPG_SIGNING_KEY\" > /tmp/signing-key.asc
+            pacman-key --init
+            pacman-key --add /tmp/signing-key.asc
+            pacman-key --lsign \"\$GPG_SIGNING_KEY_ID\"
+            pacman -U --noconfirm /tmp/*.pkg.tar.zst
+            dbus-run-session -- env QT_QPA_PLATFORM=offscreen rusty-drive --smoke-test
           "
 
       - name: Upload package

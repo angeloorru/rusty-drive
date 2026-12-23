@@ -18,9 +18,15 @@ finish-args:
   - --filesystem=home
   # Host command execution for the CLI (org.freedesktop.Flatpak portal).
   - --talk-name=org.freedesktop.Flatpak
-  # Tray icon (StatusNotifierItem) and error notifications.
+  # Tray icon (StatusNotifierItem): talk to the watcher and own the
+  # item name (ksni registers org.kde.StatusNotifierItem-<pid>-<id>),
+  # plus error notifications.
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.StatusNotifierItem-*
   - --talk-name=org.freedesktop.Notifications
+  # GPU access so Qt Quick does not fall back to software rendering
+  # (mainly matters on the fallback-x11 path).
+  - --device=dri
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
