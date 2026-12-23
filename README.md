@@ -9,9 +9,18 @@ showing the official status icons (synchronized / syncing /
 error, warning, plus the inactive logo when signed out).
 
 It is a wrapper around the official [command-line
-client](https://proton.me/download/drive/cli): **all transfers, encryption,
+client](https://proton.me/download/drive/cli/index.html): **all transfers, encryption,
 and authentication are handled by the official client**. This app only adds the
 sync engine, the tray indicator, and the GUI.
+
+## Screenshots
+
+The sign-in view: the whole login flow is handled by the official
+command-line client (browser-based sign-in, session stored in the
+system keyring).
+
+![Sign-in view](resources/screenshots/sign-in.png)
+![CLI view](resources/screenshots/cli-view.png)
 
 ## Features
 
@@ -38,8 +47,7 @@ sync engine, the tray indicator, and the GUI.
 
 ## Installing
 
-Packages are not published yet (the packaging workflow is planned, not
-implemented). The sections below describe the planned release layout.
+The release workflow builds and publishes a signed pacman package, the signed pacman repository on GitHub Pages, and a Flatpak bundle on every `v*` tag; the sections below describe that release layout.
 
 ### Arch Linux
 
@@ -79,20 +87,33 @@ under `$HOME`.
 
 ### Official CLI
 
-The command-line client is never a package dependency. The app records the
-CLI version it was tested against (`cli-tested.txt`) and shows a notice
-in the window when the installed CLI differs, with a link to the
-official download page.
+The CLI is never a package dependency: download it from the
+[official download page](https://proton.me/download/drive/cli/index.html)
+and see Proton's guide on
+[how to use the CLI](https://proton.me/support/drive-cli). The app
+records the CLI version it was tested against (`cli-tested.txt`) and
+shows a notice in the window when the installed CLI differs, with a
+link to the download page.
 
 ## Building
 
 Dependencies (Arch/Arch based): `rust`, `qt6-base`, `qt6-declarative`,
 `cmake`, and the official CLI binary on `PATH`
-(`~/.local/bin/proton-drive`).
+(`~/.local/bin/proton-drive`). Install the build tools with:
+
+```sh
+sudo pacman -S rust qt6-base qt6-declarative cmake
+```
 
 ```sh
 cargo build --release -p rusty-drive
 # binary at target/release/rusty-drive
+```
+
+Run it locally from source:
+
+```sh
+cargo run --release -p rusty-drive
 ```
 
 The app runs without a session DBus, but the tray icon needs a running
@@ -237,7 +258,7 @@ Proton Drive CLI cli-drive@0.9.0+75612299
 Proton Drive SDK js@0.22.2+75612299
 ```
 
-Download: <https://proton.me/download/drive/cli> (binary URL pattern:
+Download: <https://proton.me/download/drive/cli/index.html> (binary URL pattern:
 `https://proton.me/download/drive/cli/0.9.0/linux-x64/proton-drive`).
 
 ## Commands List (from `proton-drive help`)

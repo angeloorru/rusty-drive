@@ -1,0 +1,114 @@
+name: Flatpak CI
+
+# Runs on every pull request (forks included) and on main after each
+# merge. It is the strictest build (offline, checksum-pinned crates),
+# so it is a required merge check, not an advisory one. The ~1 GB SDK
+# download is the price of that guarantee.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege for GITHUB_TOKEN: the job only reads the repo.
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    name: Flatpak build and lint
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install flatpak and flatpak-builder
+        # The runner image ships a Microsoft apt source that can break
+        # apt-get update; nothing here needs it, so drop it first.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder dbus
+
+      # The Flathub build is offline: cargo-sources.json must list every
+      # crate in Cargo.lock with its checksum. Regenerate it and fail if
+      # the committed copy is stale.
+      - name: Check cargo-sources.json is up to date
+        run: |
+          pip install --user --break-system-packages aiohttp pyyaml tomlkit
+          python3 build-aux/flatpak-cargo-generator.py Cargo.lock -o /tmp/cargo-sources.json
+          diff -u build-aux/cargo-sources.json /tmp/cargo-sources.json
+
+      # The build always points the manifest at the commit being
+      # built: PR builds cannot use the tag pin (the release tag only
+      # exists after the merge), and main builds would go red between
+      # a tag-pin bump and the tag push. The release workflow checks
+      # the committed pin itself, so nothing is lost here.
+      #
+      # PR builds pin the PR head commit and the head repo: github.sha
+      # is the synthetic merge ref on pull_request events, which a plain
+      # clone cannot fetch, and fork PRs must clone from the fork. The
+      # repo is public, so the anonymous clones need no auth.
+      - name: Point manifest at the commit being built
+        env:
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.clone_url }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            SHA="${PR_SHA}"
+            REPO="${PR_REPO}"
+          else
+            SHA="${{ github.sha }}"
+            REPO="https://github.com/${{ github.repository }}"
+          fi
+          sed -i "s|url: .*|url: ${REPO}|" build-aux/io.github.angeloorru.rusty-drive.yml
+          sed -i "s|tag: .*|commit: ${SHA}|" build-aux/io.github.angeloorru.rusty-drive.yml
+
+      # --repo runs the export stage, so desktop file and metainfo
+      # problems fail here, not on Flathub.
+      - name: Build the flatpak
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            --install-deps-from=flathub --repo=repo builddir \
+            build-aux/io.github.angeloorru.rusty-drive.yml
+
+      # The same linter Flathub runs on submissions. The three
+      # catalogue-level screenshot checks in
+      # build-aux/flathub-lint-exceptions.json can only pass inside
+      # Flathub's pipeline, whose builds mirror screenshots to
+      # dl.flathub.org/media (--mirror-screenshots-url); a local repo
+      # build can never satisfy them, so the repo lint skips them.
+      # Note the file is keyed by app id, the only shape
+      # flatpak-builder-lint reads for user exceptions.
+      - name: Lint manifest and repo
+        run: |
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+            manifest build-aux/io.github.angeloorru.rusty-drive.yml
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+            repo --exceptions --user-exceptions build-aux/flathub-lint-exceptions.json repo
+
+      # A single-file bundle anyone can install with
+      # `flatpak install rusty-drive.flatpak` - no store needed.
+      # The release workflow publishes its own bundle; this artifact is
+      # for testing builds from branches and pull requests.
+      - name: Create flatpak bundle
+        run: |
+          flatpak build-bundle repo rusty-drive.flatpak \
+            io.github.angeloorru.rusty-drive
+
+      # Install the bundle and run the app's offscreen smoke test
+      # inside the sandbox: the bundle must be usable right after
+      # install, with the runtime providing every Qt plugin the app
+      # loads and the manifest permissions allowing it to start.
+      - name: Install and smoke-test the bundle
+        run: |
+          flatpak install --user --noninteractive rusty-drive.flatpak
+          dbus-run-session -- flatpak run --env=QT_QPA_PLATFORM=offscreen \
+            --command=rusty-drive io.github.angeloorru.rusty-drive --smoke-test
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: rusty-drive-flatpak
+          path: rusty-drive.flatpak
+          retention-days: 14

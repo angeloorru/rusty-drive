@@ -18,9 +18,16 @@ finish-args:
   - --filesystem=home
   # Host command execution for the CLI (org.freedesktop.Flatpak portal).
   - --talk-name=org.freedesktop.Flatpak
-  # Tray icon (StatusNotifierItem) and error notifications.
+  # Tray icon (StatusNotifierItem): talk to the watcher, plus error
+  # notifications. No own-name: flatpak rejects every wildcard form of
+  # org.kde.StatusNotifierItem-<pid>-<id>, so the app registers the
+  # item under its unique connection name inside the sandbox (ksni's
+  # disable_dbus_name mode), which SNI hosts accept.
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.Notifications
+  # GPU access so Qt Quick does not fall back to software rendering
+  # (mainly matters on the fallback-x11 path).
+  - --device=dri
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11

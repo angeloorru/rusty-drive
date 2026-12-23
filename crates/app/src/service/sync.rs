@@ -124,9 +124,7 @@ pub fn user_facing_error(e: &rusty_drive_sync::Error) -> String {
         SyncError::LocalRootMissing => "Local folder is missing. Recreate it to resume.".into(),
         SyncError::Conflict(_) => "Conflicting changes detected; resolve them and retry.".into(),
         SyncError::Io(_) => "Cannot access files on this computer.".into(),
-        SyncError::Core(CoreError::Launch(_)) => {
-            "The command-line client could not be started.".into()
-        }
+        SyncError::Core(CoreError::Launch(_)) => "The CLI client could not be started.".into(),
         SyncError::Core(CoreError::Timeout) => "Offline, will retry automatically".into(),
         SyncError::Core(CoreError::CliFailed { kind, .. }) => match kind {
             CliErrorKind::Offline => "Offline, will retry automatically".into(),

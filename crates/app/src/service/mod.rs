@@ -50,6 +50,8 @@ pub enum Command {
     ConfirmLocalDeletion,
     /// Enable/disable starting at login (XDG autostart entry).
     SetAutostart(bool),
+    /// Re-check the installed CLI version and freshness (login footer).
+    CheckCli,
     /// Clear the last error shown in the UI.
     ClearError,
     Shutdown,
@@ -458,6 +460,7 @@ impl Service {
             Command::RestoreFromCloud => self.forward_hint(Hint::RestoreFromCloud),
             Command::ConfirmLocalDeletion => self.forward_hint(Hint::ConfirmLocalDeletion),
             Command::SetAutostart(enabled) => self.set_autostart(enabled),
+            Command::CheckCli => self.check_cli().await,
             Command::ClearError => {
                 if self.state.error.take().is_some() {
                     self.publish(self.state.clone());
@@ -685,6 +688,55 @@ impl Service {
             }
         }
         self.publish(login_reset_state(&self.state));
+        // The login footer re-checks the CLI when the page is shown again:
+        // the user may have replaced the binary while signed in.
+        self.check_cli().await;
+    }
+
+    /// Re-run the CLI version probe while the login screen is showing
+    /// (after logout or the footer's manual re-check). Sets
+    /// [`UiState::cli_checking`] while the probe is in flight and updates
+    /// the version/freshness fields in place. On a failed re-probe the
+    /// previous values are kept: the CLI was working before, and a probe
+    /// can transiently fail while the binary is being replaced.
+    #[doc(hidden)]
+    pub async fn check_cli(&mut self) {
+        let cli = match self.cli.clone() {
+            Some(cli) => cli,
+            None => {
+                let explicit = self
+                    .settings
+                    .cli_path
+                    .as_ref()
+                    .map(|p| crate::url::to_path_or_raw(p));
+                let Some(located) = locate::locate(explicit.as_deref()) else {
+                    self.publish(UiState {
+                        screen: Screen::CliMissing,
+                        ..Default::default()
+                    });
+                    return;
+                };
+                let cli = Arc::new(SubprocessCli::new(located.path));
+                self.cli = Some(cli.clone());
+                cli
+            }
+        };
+        self.state.cli_checking = true;
+        self.publish(self.state.clone());
+        match cli.version().await {
+            Ok(version) => {
+                let surf = surface::Surface::from_cli_version(&version);
+                debug!(cli = %version.cli, sdk = %version.sdk, "CLI re-check");
+                self.state.cli_version = Some(version.cli);
+                self.state.cli_untested = !surf.known;
+                self.state.cli_tested = Some(crate::version::CLI_TESTED_VERSION.to_owned());
+                self.state.cli_freshness =
+                    crate::version::freshness(&surf.version, crate::version::CLI_TESTED_VERSION);
+            }
+            Err(e) => warn!(error = %e, "CLI re-check failed, keeping previous version info"),
+        }
+        self.state.cli_checking = false;
+        self.publish(self.state.clone());
     }
 
     // ---- sync engine lifecycle ----
@@ -917,7 +969,7 @@ pub fn validate_cli_path(path: &Path) -> Result<(), String> {
 fn user_facing_core_error(e: &rusty_drive_core::Error) -> String {
     use rusty_drive_core::{CliErrorKind, Error as CoreError};
     match e {
-        CoreError::Launch(_) => "The command-line client could not be started.".into(),
+        CoreError::Launch(_) => "The CLI client could not be started.".into(),
         CoreError::CliFailed { kind, .. } => match kind {
             CliErrorKind::Offline => "Cannot reach the network; retry when online".into(),
             CliErrorKind::NotAuthenticated => "You are not signed in.".into(),
@@ -925,10 +977,10 @@ fn user_facing_core_error(e: &rusty_drive_core::Error) -> String {
             CliErrorKind::Throttled => "The service is busy; retry shortly.".into(),
             CliErrorKind::Quota => "Storage quota exceeded.".into(),
             CliErrorKind::NotFound => "An item could not be found.".into(),
-            CliErrorKind::Generic => "The command-line client reported an error.".into(),
+            CliErrorKind::Generic => "The CLI client reported an error.".into(),
         },
         CoreError::Timeout => "Cannot reach the network; retry when online".into(),
-        _ => "The command-line client reported an error.".into(),
+        _ => "The CLI client reported an error.".into(),
     }
 }
 

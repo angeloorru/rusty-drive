@@ -51,6 +51,9 @@ pub mod qobject {
         #[qproperty(QString, picker_error, cxx_name = "pickerError")]
         /// True while the OS folder dialog is open.
         #[qproperty(bool, picker_open, cxx_name = "pickerOpen")]
+        /// Smoke-test mode (RD_SMOKE_TEST set): Main.qml then instantiates
+        /// every view once and quits with the verdict instead of starting.
+        #[qproperty(bool, smoke_views, cxx_name = "smokeViews")]
         type AppController = super::AppControllerRust;
     }
 
@@ -76,17 +79,16 @@ pub mod qobject {
         #[cxx_name = "signOut"]
         fn sign_out(self: Pin<&mut AppController>);
 
-        #[qinvokable]
-        #[cxx_name = "setCliPath"]
-        fn set_cli_path(self: Pin<&mut AppController>, path: QString);
-
-        #[qinvokable]
         #[cxx_name = "openLoginUrl"]
         fn open_login_url(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "openDownloadPage"]
         fn open_download_page(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "checkCli"]
+        fn check_cli(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "pollEvents"]
@@ -101,6 +103,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "browseLocalFolder"]
         fn browse_local_folder(self: Pin<&mut AppController>);
+        /// Open the OS file picker to locate the official CLI binary.
+        #[qinvokable]
+        #[cxx_name = "browseCliBinary"]
+        fn browse_cli_binary(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "syncNow"]
@@ -178,6 +184,12 @@ pub struct AppControllerRust {
     /// True while the OS folder dialog is open (backing field of
     /// `pickerOpen`).
     picker_open: bool,
+    /// What the dialog currently open asks for; the drained outcome is
+    /// routed to `pickedFolder` (Folder) or straight to the service
+    /// (`SetCliPath`, File).
+    pending_pick: Option<crate::picker::PickKind>,
+    /// Smoke-test mode (backing field of `smokeViews`).
+    smoke_views: bool,
     /// Outcome channel from the picker thread; drained in `poll_events`.
     picker_tx: crossbeam_channel::Sender<crate::picker::PickerResult>,
     picker_rx: crossbeam_channel::Receiver<crate::picker::PickerResult>,
@@ -201,6 +213,8 @@ impl Default for AppControllerRust {
             picked_folder: cxx_qt_lib::QString::default(),
             picker_error: cxx_qt_lib::QString::default(),
             picker_open: false,
+            pending_pick: None,
+            smoke_views: std::env::var_os("RD_SMOKE_TEST").is_some(),
             picker_tx,
             picker_rx,
         }
@@ -320,9 +334,23 @@ impl qobject::AppController {
             }
         }
         self.as_mut().set_picker_open(false);
+        let kind = self.as_mut().rust_mut().pending_pick.take();
         if let Some(path) = picked {
-            self.as_mut()
-                .set_picked_folder(cxx_qt_lib::QString::from(&path));
+            match kind {
+                // A picked CLI binary applies immediately, like the old
+                // Qt file dialog did; a picked folder waits in
+                // `pickedFolder` for the pair form.
+                Some(crate::picker::PickKind::File) => {
+                    self.as_mut()
+                        .rust_mut()
+                        .service
+                        .send(Command::SetCliPath(path));
+                }
+                _ => {
+                    self.as_mut()
+                        .set_picked_folder(cxx_qt_lib::QString::from(&path));
+                }
+            }
         }
         if let Some(message) = error {
             self.as_mut()
@@ -367,14 +395,6 @@ impl qobject::AppController {
         self.as_mut().rust_mut().service.send(Command::Logout);
     }
 
-    pub fn set_cli_path(mut self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
-        let path = path.to_string();
-        self.as_mut()
-            .rust_mut()
-            .service
-            .send(Command::SetCliPath(path));
-    }
-
     pub fn open_login_url(self: Pin<&mut Self>) {
         if let Some(url) = &self.as_ref().rust().state.login_url {
             crate::opener::open_target(std::ffi::OsStr::new(url));
@@ -385,6 +405,10 @@ impl qobject::AppController {
         crate::opener::open_target(std::ffi::OsStr::new(
             rusty_drive_core::locate::DOWNLOAD_PAGE,
         ));
+    }
+
+    pub fn check_cli(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::CheckCli);
     }
 
     pub fn poll_events(mut self: Pin<&mut Self>) {
@@ -454,14 +478,28 @@ impl qobject::AppController {
     /// time; the outcome lands in `pickedFolder`/`pickerError` and is
     /// drained by `poll_events`.
     pub fn browse_local_folder(mut self: Pin<&mut Self>) {
+        self.as_mut().open_picker(crate::picker::PickKind::Folder);
+    }
+
+    /// Open the OS file picker to locate the official CLI binary; the
+    /// picked path is applied directly as a `SetCliPath` command (same
+    /// flow the old Qt file dialog had).
+    pub fn browse_cli_binary(mut self: Pin<&mut Self>) {
+        self.as_mut().open_picker(crate::picker::PickKind::File);
+    }
+
+    /// Shared picker launcher: one dialog at a time; the drained outcome
+    /// is routed by `pending_pick`.
+    fn open_picker(mut self: Pin<&mut Self>, kind: crate::picker::PickKind) {
         if self.as_ref().rust().picker_open {
             return;
         }
         self.as_mut().set_picker_open(true);
         self.as_mut()
             .set_picker_error(cxx_qt_lib::QString::default());
+        self.as_mut().rust_mut().pending_pick = Some(kind);
         let tx = self.as_ref().rust().picker_tx.clone();
-        crate::picker::spawn(tx);
+        crate::picker::spawn(tx, kind);
     }
 
     pub fn sync_now(mut self: Pin<&mut Self>) {

@@ -3,7 +3,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-pub const DOWNLOAD_PAGE: &str = "https://proton.me/download/drive/cli";
+pub const DOWNLOAD_PAGE: &str = "https://proton.me/download/drive/cli/index.html";
 pub const BINARY_NAME: &str = "proton-drive";
 
 /// True when running inside a Flatpak sandbox. The CLI then runs on the

@@ -40,13 +40,22 @@ jobs:
             qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
             qml6-module-qtquick qml6-module-qtquick-window \
             qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-dialogs dbus
+            dbus
 
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
+
+      # The smoke test only renders the loading screen, so the other
+      # views get their validation here: qmllint checks every QML file
+      # statically (ships in qt6-declarative-dev-tools, already
+      # installed; Ubuntu keeps it under /usr/lib/qt6/bin).
+      - name: Lint QML
+        run: |
+          QMLLINT=$(command -v qmllint || echo /usr/lib/qt6/bin/qmllint)
+          "$QMLLINT" -I crates/app/qml crates/app/qml/*.qml
 
       # Tests and the QML smoke check run headless: offscreen Qt plus a
       # private D-Bus session for the tray service. --nocapture streams
@@ -55,7 +64,18 @@ jobs:
         run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo test -- --nocapture
 
       - name: QML smoke test
-        run: dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo run -p rusty-drive -- --smoke-test
+        run: |
+          # The smoke run instantiates every view; any QML runtime error
+          # (broken bindings like TypeError / self-referential binding
+          # loops) lands on stderr and must fail the job: qmllint cannot
+          # see those.
+          dbus-run-session -- env QT_QPA_PLATFORM=offscreen \
+            cargo run -p rusty-drive -- --smoke-test \
+            2> >(tee /tmp/qml-smoke.log >&2)
+          if grep -qE "TypeError|Binding loop|ReferenceError|Unable to assign" /tmp/qml-smoke.log; then
+            echo "QML smoke run reported runtime errors"
+            exit 1
+          fi
 
   coverage:
     name: Test coverage
@@ -82,7 +102,7 @@ jobs:
             qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
             qml6-module-qtquick qml6-module-qtquick-window \
             qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-dialogs dbus
+            dbus
 
       # The Qt bridge boundary (cxxqt_object.rs, main.rs) only runs under
       # a live QObject/QML stack, and mock.rs is test-support code, so
@@ -92,3 +112,28 @@ jobs:
           dbus-run-session -- env QT_QPA_PLATFORM=offscreen cargo llvm-cov \
             --fail-under-lines 90 \
             --ignore-filename-regex 'crates/app/src/(cxxqt_object|main)\.rs|crates/core/src/mock\.rs'
+
+  # The release workflow fails loudly when pkgver and the manifest's tag
+  # pin drift apart; this job moves that check to PR time, before a
+  # broken release can burn a tag. It deliberately does not run makepkg:
+  # the full container build stays at tag time.
+  pkgbuild:
+    name: Validate PKGBUILD
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check PKGBUILD syntax and version pins
+        run: |
+          bash -n build-aux/PKGBUILD
+          pkgver=$(grep -E '^pkgver=' build-aux/PKGBUILD | cut -d= -f2)
+          tag=$(grep -E '^[[:space:]]*tag:' build-aux/io.github.angeloorru.rusty-drive.yml | awk '{print $2}')
+          test "v${pkgver}" = "${tag}" || {
+            echo "PKGBUILD pkgver=${pkgver} does not match manifest tag=${tag}"
+            echo "Bump pkgver in build-aux/PKGBUILD and tag: in the manifest in the same commit"
+            exit 1
+          }
+          grep -Eq '^[0-9]+(\.[0-9]+){2}$' cli-tested.txt || {
+            echo "cli-tested.txt must contain a dotted numeric version"
+            exit 1
+          }

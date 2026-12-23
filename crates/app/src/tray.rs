@@ -183,7 +183,17 @@ pub fn spawn() -> TrayHandle {
         .name("rd-tray".into())
         .spawn(move || {
             let state = TrayState::default();
-            match state.spawn() {
+            // Inside Flatpak the sandbox cannot own the well-known SNI
+            // name (flatpak's dbus validator rejects every wildcard form
+            // of org.kde.StatusNotifierItem-<pid>-<id>), so register
+            // under the unique connection name instead: SNI hosts accept
+            // it, and ksni documents this mode for sandboxes.
+            let result = if rusty_drive_core::locate::in_flatpak() {
+                state.disable_dbus_name(true).spawn()
+            } else {
+                state.spawn()
+            };
+            match result {
                 Ok(handle) => {
                     let _ = ready_tx.send(true);
                     while let Ok(TrayMsg {

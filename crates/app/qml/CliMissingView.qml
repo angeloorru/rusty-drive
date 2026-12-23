@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 
+// CLI-missing screen: explains that the app is a graphical interface
+// for the official CLI and offers install / locate actions. Same card
+// layout and theme-derived colors as the sign-in view.
 Item {
     id: root
 
@@ -11,53 +13,130 @@ Item {
     property var appState: ({})
     property var ui: root.appState || ({})
 
-    Column {
-        anchors.centerIn: parent
-        spacing: 16
-        width: 520
+    Flickable {
+        anchors.fill: parent
+        contentWidth: Math.max(width, 600)
+        contentHeight: card.y + card.height + 40
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
-        Text {
-            text: qsTr("Command-line client not found")
-            font.pixelSize: 24
+        Rectangle {
+            id: card
+            anchors.top: parent.top
+            anchors.topMargin: 36
             anchors.horizontalCenter: parent.horizontalCenter
-        }
+            width: 560
+            radius: 12
+            color: theme.card
+            border.color: theme.border
+            border.width: 1
 
-        Text {
-            width: parent.width
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-            color: theme.muted
-            text: qsTr("This app is a graphical interface for the official command-line client. Please install the client first and try again, or point the app at an already installed binary.")
-        }
+            Column {
+                anchors.fill: parent
+                anchors.margins: 32
+                spacing: 18
 
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 12
+                // ---- Brand + heading ----
+                Column {
+                    width: parent.width
+                    spacing: 12
+                    Rectangle {
+                        width: 64
+                        height: 64
+                        radius: 14
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: theme.accentBg
+                        border.width: 1
+                        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("RD")
+                            font.pixelSize: 22
+                            font.bold: true
+                            color: theme.accent
+                        }
+                    }
+                    Text {
+                        text: qsTr("CLI not found")
+                        font.pixelSize: 24
+                        font.bold: true
+                        color: theme.text
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    Text {
+                        text: qsTr("This app is a graphical interface for the official CLI: it needs the CLI installed to sign in and sync.")
+                        font.pixelSize: 13
+                        color: theme.muted
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                    }
+                }
 
-            Button {
-                text: qsTr("Open download page")
-                onClicked: root.appController.openDownloadPage()
+                // ---- Probing or locate errors ----
+                Notice {
+                    theme: root.theme
+                    visible: !!root.ui.error || !!root.appController.pickerError
+                    tint: theme.error
+                    text: root.ui.error || root.appController.pickerError || ""
+                    actionText: qsTr("Retry")
+                    onActionClicked: root.appController.initialize()
+                }
+
+                // ---- Actions ----
+                Button {
+                    width: parent.width
+                    text: qsTr("Open download page")
+                    highlighted: true
+                    onClicked: root.appController.openDownloadPage()
+                }
+                // The OS file dialog (freedesktop portal) opens through
+                // the controller; the picked path applies immediately.
+                Button {
+                    width: parent.width
+                    text: qsTr("Locate binary")
+                    enabled: !root.appController.pickerOpen
+                    onClicked: root.appController.browseCliBinary()
+                }
+
+                // ---- Divider ----
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: theme.border
+                }
+
+                // ---- What to do ----
+                Column {
+                    width: parent.width
+                    spacing: 10
+                    Text {
+                        text: qsTr("What to do")
+                        font.pixelSize: 13
+                        font.bold: true
+                        color: theme.text
+                    }
+                    StepRow {
+                        theme: root.theme
+                        number: 1
+                        title: qsTr("Install the CLI")
+                        description: qsTr("Download the official CLI from Proton and put the binary anywhere, e.g. ~/.local/bin/proton-drive.")
+                    }
+                    StepRow {
+                        theme: root.theme
+                        number: 2
+                        title: qsTr("Tell the app where it is")
+                        description: qsTr("If the binary is not on your PATH, use Locate binary to point the app at it.")
+                    }
+                    StepRow {
+                        theme: root.theme
+                        number: 3
+                        title: qsTr("Sign in")
+                        description: qsTr("The CLI handles the whole sign-in flow; your password never enters this app.")
+                    }
+                }
             }
-
-            Button {
-                text: qsTr("Locate binary…")
-                onClicked: fileDialog.open()
-            }
         }
-
-        Text {
-            visible: root.ui.error
-            text: root.ui.error || ""
-            color: theme.error
-            width: parent.width
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-        }
-    }
-
-    FileDialog {
-        id: fileDialog
-        title: qsTr("Locate proton-drive")
-        onAccepted: root.appController.setCliPath(selectedFile)
     }
 }

@@ -37,6 +37,9 @@ fn main() {
         "KeyringHelpView.qml",
         "LoginView.qml",
         "DriveView.qml",
+        "SelectableText.qml",
+        "Notice.qml",
+        "StepRow.qml",
     ] {
         let qml = manifest_dir.join("qml").join(name);
         println!("cargo:rerun-if-changed={}", qml.display());
@@ -49,6 +52,9 @@ fn main() {
             "qml/KeyringHelpView.qml",
             "qml/LoginView.qml",
             "qml/DriveView.qml",
+            "qml/SelectableText.qml",
+            "qml/Notice.qml",
+            "qml/StepRow.qml",
         ]));
 
     builder.files(["src/cxxqt_object.rs"]).build();

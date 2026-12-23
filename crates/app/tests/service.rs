@@ -112,7 +112,7 @@ fn pass_outcome_maps_offline_and_error() {
     assert!(update.cli_missing);
     assert_eq!(
         update.detail.as_deref(),
-        Some("The command-line client could not be started.")
+        Some("The CLI client could not be started.")
     );
 
     let (delay, update) = pass_outcome(
@@ -458,6 +458,86 @@ async fn initialize_reports_newer_untested_cli() {
         state.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Newer)
     );
+}
+
+#[tokio::test]
+async fn check_cli_refreshes_version_and_freshness() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set("RD_MOCK_AUTH", Some(Path::new("error")));
+
+    let (mut service, evt_rx) = service(&env);
+    service.initialize().await;
+    assert_eq!(last_state(&evt_rx).screen, Screen::Login);
+
+    // The user replaced the binary with an older one; the re-check must
+    // publish the in-flight spinner state, then the new freshness.
+    env.set("RD_MOCK_VERSION", Some(Path::new("0.8.0")));
+    service.check_cli().await;
+
+    let states = drain_states(&evt_rx);
+    assert!(
+        states.iter().any(|s| s.cli_checking),
+        "re-check publishes the in-flight spinner state"
+    );
+    let final_state = states.last().expect("re-check publishes the final state");
+    assert!(!final_state.cli_checking);
+    assert_eq!(final_state.screen, Screen::Login);
+    assert_eq!(
+        final_state.cli_freshness,
+        Some(rusty_drive::version::CliFreshness::Outdated)
+    );
+    assert!(final_state.cli_untested, "0.8.x was never probed");
+    assert!(
+        final_state
+            .cli_version
+            .as_deref()
+            .unwrap()
+            .contains("0.8.0"),
+        "version: {:?}",
+        final_state.cli_version
+    );
+}
+
+#[tokio::test]
+async fn check_cli_without_located_cli_relocates() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+
+    let (mut service, evt_rx) = service(&env);
+    // No initialize(): the service has not located the CLI yet, so the
+    // re-check must locate it before probing.
+    assert!(service.cli.is_none());
+    service.check_cli().await;
+    assert!(service.cli.is_some(), "re-check locates the CLI");
+
+    let states = drain_states(&evt_rx);
+    assert!(states.iter().any(|s| s.cli_checking));
+    let final_state = states.last().expect("re-check publishes the final state");
+    assert!(!final_state.cli_checking);
+    assert_eq!(
+        final_state.cli_freshness,
+        Some(rusty_drive::version::CliFreshness::Current)
+    );
+}
+
+#[tokio::test]
+async fn check_cli_without_any_cli_shows_missing_screen() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    // No CLI anywhere: no explicit path, no RD_CLI_PATH, empty PATH,
+    // empty HOME (no well-known ~/.local/bin).
+    env.set("RD_CLI_PATH", None);
+    env.set("HOME", Some(temp.path()));
+    env.set("PATH", Some(temp.path()));
+
+    let (mut service, evt_rx) = service(&env);
+    service.check_cli().await;
+
+    assert_eq!(last_state(&evt_rx).screen, Screen::CliMissing);
 }
 
 #[tokio::test]
@@ -1368,7 +1448,7 @@ async fn cli_missing_update_switches_to_new_path_or_screen() {
     let (mut missing_service, evt_rx) = service(&env);
     let mut update = SyncUpdate::new(
         SyncStatus::Error,
-        "The command-line client could not be started.",
+        "The CLI client could not be started.",
         false,
     );
     update.cli_missing = true;
@@ -1377,7 +1457,7 @@ async fn cli_missing_update_switches_to_new_path_or_screen() {
     assert_eq!(state.screen, Screen::CliMissing);
     assert_eq!(
         state.error.as_deref(),
-        Some("The command-line client could not be started.")
+        Some("The CLI client could not be started.")
     );
     assert!(missing_service.sync_hints.is_none());
     assert!(missing_service.cli.is_none());
@@ -1390,7 +1470,7 @@ async fn cli_missing_update_switches_to_new_path_or_screen() {
     service.cli = Some(Arc::new(SubprocessCli::new(old_cli.clone())));
     let mut update = SyncUpdate::new(
         SyncStatus::Error,
-        "The command-line client could not be started.",
+        "The CLI client could not be started.",
         false,
     );
     update.cli_missing = true;
@@ -1658,7 +1738,7 @@ fn user_facing_error_covers_every_cli_kind() {
         user_facing_error(&rusty_drive_sync::Error::Core(CoreError::Launch(
             std::io::Error::other("x")
         ))),
-        "The command-line client could not be started."
+        "The CLI client could not be started."
     );
     assert_eq!(
         user_facing_error(&rusty_drive_sync::Error::Conflict("c".into())),

@@ -1,4 +1,4 @@
-//! Typed wrapper around the official command-line client.
+//! Typed wrapper around the official CLI client.
 //!
 //! The wrapper shells out to the official `proton-drive` binary (see
 //! `docs/cli-surface.md` for the probed command surface). It never speaks
