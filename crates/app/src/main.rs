@@ -145,15 +145,13 @@ fn main() {
             std::process::exit(1);
         }
         println!("smoke OK: QML tree loaded");
-        // Shut down in order instead of std::process::exit: unloading the
-        // QML engine destroys the controller (dropping its service and
-        // tray handles, which winds the actor threads down) and dropping
-        // the app releases Qt state, so the C++ static destructors that
-        // run at process exit find nothing live. exit() skips every Rust
+        // Shut down in order instead of std::process::exit: returning
+        // drops the owned engine and app, which unloads the QML tree
+        // (destroying the controller and winding its threads down) and
+        // releases Qt state, so the C++ static destructors that run at
+        // process exit find nothing live. exit() skips every Rust
         // destructor here and crashed on Qt 6.10 runners (SIGSEGV after
         // the smoke OK line).
-        drop(engine);
-        drop(app);
         return;
     }
 
