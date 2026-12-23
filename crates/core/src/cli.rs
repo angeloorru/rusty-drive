@@ -1,5 +1,5 @@
 //! The `DriveCli` abstraction: everything the wrapper and the sync engine
-//! need from the command-line client. Implemented by [`crate::subprocess::SubprocessCli`]
+//! need from the CLI client. Implemented by [`crate::subprocess::SubprocessCli`]
 //! (real binary) and [`crate::mock::InMemoryCli`] (tests).
 //!
 //! Permanent deletion (`filesystem delete`, `empty-trash`) is deliberately

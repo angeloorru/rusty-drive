@@ -11,8 +11,27 @@ Item {
     required property var theme
     property var appState: ({})
     property var ui: root.appState || ({})
-    property bool cliOutdated: root.ui.cli_freshness === "outdated"
-    property bool cliNewer: root.ui.cli_freshness === "newer" || !!root.ui.cli_untested
+
+    // One-line CLI client status for the footer row: what the check is
+    // doing, then what it found. Outdated wins over untested, mirroring
+    // the old notice priority, and the Update button pairs with it.
+    property string cliStatusText: {
+        if (root.ui.cli_checking) return qsTr("Checking version…")
+        // Strip the semver build metadata: the footer only needs "0.9.0".
+        var v = (root.ui.cli_version || "").split("+")[0]
+        if (root.ui.cli_freshness === "current") return qsTr("Up to date (%1)").arg(v)
+        if (root.ui.cli_freshness === "outdated") return qsTr("Update available (%1)").arg(v)
+        if (root.ui.cli_freshness === "newer") return qsTr("%1 (newer than tested)").arg(v)
+        if (root.ui.cli_untested) return qsTr("%1 (untested)").arg(v)
+        return v ? qsTr("Version %1").arg(v) : qsTr("Not detected")
+    }
+    property color cliStatusColor: {
+        if (root.ui.cli_checking) return theme.muted
+        if (root.ui.cli_freshness === "current") return theme.ok
+        if (root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
+                || root.ui.cli_untested) return theme.warn
+        return theme.muted
+    }
 
     Flickable {
         anchors.fill: parent
@@ -83,22 +102,6 @@ Item {
                     text: root.ui.error || ""
                     actionText: qsTr("Retry")
                     onActionClicked: root.appController.initialize()
-                }
-
-                // ---- CLI freshness warnings ----
-                Notice {
-                    theme: root.theme
-                    visible: root.cliOutdated
-                    tint: theme.error
-                    text: qsTr("The installed command-line client %1 is older than the version this app was tested with (%2). Please update it from the download page before signing in.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                    actionText: qsTr("Open download page")
-                    onActionClicked: root.appController.openDownloadPage()
-                }
-                Notice {
-                    theme: root.theme
-                    visible: !root.cliOutdated && root.cliNewer
-                    tint: theme.warn
-                    text: qsTr("The installed command-line client %1 is newer than the tested version %2, so some features may not work as expected.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                 }
 
                 // ---- Primary action ----
@@ -184,7 +187,7 @@ Item {
                         theme: root.theme
                         number: 1
                         title: qsTr("You start the flow")
-                        description: qsTr("Clicking Sign in runs the official command-line client, which handles the whole sign-in flow.")
+                        description: qsTr("Clicking Sign in runs the official CLI client, which handles the whole sign-in flow.")
                     }
                     StepRow {
                         theme: root.theme
@@ -200,15 +203,66 @@ Item {
                     }
                 }
 
-                // ---- CLI version footer ----
-                SelectableText {
-                    theme: root.theme
-                    visible: !!root.ui.cli_version
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: 12
-                    color: theme.muted
-                    text: qsTr("Command-line client %1").arg(root.ui.cli_version || "")
+                // ---- CLI client status ----
+                // Compact footer row: a small spinner while the version
+                // check runs, then either "Up to date" or an Update button
+                // to the download page (and a re-check button). Every
+                // color comes from the theme, so it reads correctly in
+                // light and dark.
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+
+                    BusyIndicator {
+                        visible: root.ui.cli_checking
+                        running: root.ui.cli_checking
+                        width: root.ui.cli_checking ? 16 : 0
+                        height: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        text: qsTr("CLI client")
+                        font.pixelSize: 12
+                        color: theme.muted
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        text: root.cliStatusText
+                        font.pixelSize: 12
+                        color: root.cliStatusColor
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Button {
+                        visible: !root.ui.cli_checking && root.ui.cli_freshness === "outdated"
+                        width: visible ? implicitWidth : 0
+                        text: qsTr("Update")
+                        flat: true
+                        font.pixelSize: 12
+                        topPadding: 4
+                        bottomPadding: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        onClicked: root.appController.openDownloadPage()
+                    }
+
+                    Button {
+                        visible: !root.ui.cli_checking
+                        width: visible ? implicitWidth : 0
+                        text: "↻"
+                        flat: true
+                        font.pixelSize: 12
+                        leftPadding: 8
+                        rightPadding: 8
+                        topPadding: 4
+                        bottomPadding: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        ToolTip.text: qsTr("Check again")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        onClicked: root.appController.checkCli()
+                    }
                 }
             }
         }

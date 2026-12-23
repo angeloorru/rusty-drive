@@ -87,6 +87,10 @@ pub mod qobject {
         fn open_download_page(self: Pin<&mut AppController>);
 
         #[qinvokable]
+        #[cxx_name = "checkCli"]
+        fn check_cli(self: Pin<&mut AppController>);
+
+        #[qinvokable]
         #[cxx_name = "pollEvents"]
         fn poll_events(self: Pin<&mut AppController>);
 
@@ -401,6 +405,10 @@ impl qobject::AppController {
         crate::opener::open_target(std::ffi::OsStr::new(
             rusty_drive_core::locate::DOWNLOAD_PAGE,
         ));
+    }
+
+    pub fn check_cli(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::CheckCli);
     }
 
     pub fn poll_events(mut self: Pin<&mut Self>) {

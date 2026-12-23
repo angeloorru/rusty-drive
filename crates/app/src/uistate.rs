@@ -140,6 +140,9 @@ pub struct UiState {
     pub cli_version: Option<String>,
     /// CLI version outside the probed range (untested-surface warning).
     pub cli_untested: bool,
+    /// A CLI version check is in flight (the login footer shows a spinner).
+    #[serde(default)]
+    pub cli_checking: bool,
     pub sync: Option<SyncState>,
     /// A SetPair request is running its CLI probes; disable double submits.
     #[serde(default)]

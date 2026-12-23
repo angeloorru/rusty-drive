@@ -16,6 +16,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         cli_untested: false,
         cli_tested: Some("0.9.0".into()),
         cli_freshness: Some(rusty_drive::version::CliFreshness::Outdated),
+        cli_checking: true,
         sync: None,
         pair_busy: false,
     };
@@ -28,10 +29,12 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         "json: {json}"
     );
     assert!(json.contains("\"pair_busy\":false"), "json: {json}");
+    assert!(json.contains("\"cli_checking\":true"), "json: {json}");
     let parsed: UiState = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.screen, Screen::Login);
     assert_eq!(parsed.error.as_deref(), Some("boom"));
     assert!(parsed.busy);
+    assert!(parsed.cli_checking);
     assert_eq!(
         parsed.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Outdated)

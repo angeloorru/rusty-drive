@@ -383,8 +383,8 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
                         text: root.ui.cli_freshness === "outdated"
-                            ? qsTr("The installed command-line client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                            : qsTr("The installed command-line client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                     }
                     Button {
                         visible: root.ui.cli_freshness === "outdated"
