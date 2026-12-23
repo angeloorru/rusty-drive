@@ -4,9 +4,23 @@
 
 use std::collections::HashMap;
 
-use rusty_drive::picker::first_uri;
+use rusty_drive::picker::{PickKind, first_uri};
 use rusty_drive::url::file_url_to_path;
 use zbus::zvariant::{OwnedValue, Value};
+
+#[test]
+fn folder_picks_use_directory_mode() {
+    let (directory, title) = PickKind::Folder.portal_options();
+    assert!(directory);
+    assert_eq!(title, "Choose sync folder");
+}
+
+#[test]
+fn file_picks_are_single_file_mode() {
+    let (directory, title) = PickKind::File.portal_options();
+    assert!(!directory);
+    assert_eq!(title, "Choose the CLI binary");
+}
 
 /// Build a portal results map with an optional `uris` string array.
 fn uris_map(uris: Option<Vec<&str>>) -> HashMap<String, OwnedValue> {

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 
 // CLI-missing screen: explains that the app is a graphical interface
 // for the official CLI and offers install / locate actions. Same card
@@ -196,9 +195,9 @@ Item {
 
                 // ---- Probing or locate errors ----
                 Notice {
-                    visible: !!root.ui.error
+                    visible: !!root.ui.error || !!root.appController.pickerError
                     tint: theme.error
-                    text: root.ui.error || ""
+                    text: root.ui.error || root.appController.pickerError || ""
                     actionText: qsTr("Retry")
                     onActionClicked: root.appController.initialize()
                 }
@@ -210,10 +209,13 @@ Item {
                     highlighted: true
                     onClicked: root.appController.openDownloadPage()
                 }
+                // The OS file dialog (freedesktop portal) opens through
+                // the controller; the picked path applies immediately.
                 Button {
                     width: parent.width
-                    text: qsTr("Locate binary…")
-                    onClicked: fileDialog.open()
+                    text: qsTr("Locate binary")
+                    enabled: !root.appController.pickerOpen
+                    onClicked: root.appController.browseCliBinary()
                 }
 
                 // ---- Divider ----
@@ -241,7 +243,7 @@ Item {
                     StepRow {
                         number: 2
                         title: qsTr("Tell the app where it is")
-                        description: qsTr("If the binary is not on your PATH, use Locate binary… to point the app at it.")
+                        description: qsTr("If the binary is not on your PATH, use Locate binary to point the app at it.")
                     }
                     StepRow {
                         number: 3
@@ -251,11 +253,5 @@ Item {
                 }
             }
         }
-    }
-
-    FileDialog {
-        id: fileDialog
-        title: qsTr("Locate proton-drive")
-        onAccepted: root.appController.setCliPath(selectedFile)
     }
 }

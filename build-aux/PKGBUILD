@@ -10,8 +10,8 @@ pkgdesc="Qt GUI and tray sync client for Rusty Drive (wraps the official command
 arch=('x86_64' 'aarch64')
 url="https://github.com/angeloorru/rusty-drive"
 license=('GPL-3.0-or-later')
-# QtQuick.Controls / Dialogs / libQt6QuickControls2 live in
-# qt6-declarative on Arch (there is no qt6-quickcontrols2 package).
+# QtQuick.Controls / libQt6QuickControls2 live in qt6-declarative on
+# Arch (there is no qt6-quickcontrols2 package).
 # xdg-utils provides xdg-open, which "Open folder" and "Open download
 # page" spawn.
 depends=('qt6-base' 'qt6-declarative' 'xdg-utils')

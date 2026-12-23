@@ -20,6 +20,7 @@ command-line client (browser-based sign-in, session stored in the
 system keyring).
 
 ![Sign-in view](resources/screenshots/sign-in.png)
+![CLI view](resources/screenshots/cli-view.png)
 
 ## Features
 
