@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies the installed official Proton Drive CLI and capture its real surface.
+# Verifies the installed official command-line client and captures its real surface.
 # Usage: scripts/verify-cli.sh [path-to-proton-drive] [output-dir]
 # Defaults: proton-drive on PATH, output to ./target/cli-probe/<timestamp>/
 #

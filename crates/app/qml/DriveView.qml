@@ -1,0 +1,498 @@
+import QtQuick
+import QtQuick.Controls
+
+// The window shows exactly one of two panels:
+//  - setup (no pair configured): choose the local + remote folder
+//  - status (configured): sync state, folder pair, last result, actions
+// The OS folder + tray indicator are the interface; this window is only
+// for setup and status.
+Item {
+    id: root
+
+    required property var appController
+    required property var theme
+    property var appState: ({})
+    property var ui: root.appState || ({})
+    property var sync: root.ui.sync || ({})
+    property string pendingLocalPath: ""
+    property string pendingRemotePath: "/my-files"
+    property bool changePanelVisible: false
+    // Problem states show the warning glyph instead of a green check.
+    property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused"
+
+    // The OS folder picker (freedesktop portal) returns through the
+    // controller; copy the picked folder into the form.
+    Connections {
+        target: root.appController
+        function onPickedFolderChanged() {
+            root.pendingLocalPath = root.appController.pickedFolder
+        }
+    }
+
+    // A selectable card-style option row (radio look): title + subtitle
+    // with a checked indicator. Plain items only, so the exact metrics are
+    // ours: no control style can override the layout (native styles
+    // reposition button content themselves).
+    component RemoteOption: Rectangle {
+        id: option
+        width: parent.width
+        height: optionRow.implicitHeight + 20
+        radius: 8
+        property bool selected: false
+        property bool selectable: true
+        property string title: ""
+        property string subtitle: ""
+        signal clicked()
+
+        color: option.selected ? theme.accentBg
+             : option.hovered ? theme.hoverBg
+             : "transparent"
+        border.width: 1
+        border.color: option.selected ? theme.accent : theme.border
+
+        property bool hovered: optionMouse.containsMouse
+
+        MouseArea {
+            id: optionMouse
+            anchors.fill: parent
+            enabled: option.selectable
+            hoverEnabled: true
+            cursorShape: option.selectable ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: option.clicked()
+        }
+
+        Row {
+            id: optionRow
+            // Exact gap between the card's left edge and the radio dot.
+            x: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+            opacity: option.selectable ? 1 : 0.6
+            Rectangle {
+                width: 18
+                height: 18
+                radius: 9
+                anchors.verticalCenter: parent.verticalCenter
+                color: "transparent"
+                border.width: 2
+                border.color: option.selected ? theme.accent : theme.muted
+                Rectangle {
+                    visible: option.selected
+                    anchors.centerIn: parent
+                    width: 8
+                    height: 8
+                    radius: 4
+                    color: theme.accent
+                }
+            }
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                width: option.width - 12 - 18 - 2 * parent.spacing
+                spacing: 2
+                SelectableText {
+                    text: option.title
+                    font.bold: true
+                    color: option.selectable ? theme.text : theme.muted
+                    width: parent.width
+                }
+                SelectableText {
+                    visible: option.subtitle.length > 0
+                    text: option.subtitle
+                    color: theme.muted
+                    font.pixelSize: 12
+                    width: parent.width
+                }
+            }
+        }
+    }
+
+    // Text the user can select and copy: a Text for layout plus an
+    // invisible read-only TextEdit overlay that captures the selection.
+    component SelectableText: Item {
+        id: sel
+        width: parent.width
+        implicitHeight: label.implicitHeight
+        property alias text: label.text
+        property alias color: label.color
+        property alias font: label.font
+        property alias horizontalAlignment: label.horizontalAlignment
+
+        Text {
+            id: label
+            anchors.fill: parent
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: theme.muted
+        }
+        TextEdit {
+            id: editor
+            anchors.fill: parent
+            readOnly: true
+            selectByMouse: true
+            persistentSelection: true
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            text: label.text
+            font: label.font
+            color: "transparent"
+            activeFocusOnPress: false
+        }
+    }
+
+    // Shared form for the setup and "Change…" panels. The remote side is a
+    // choice between the whole My Files drive (the cloud root) and one
+    // folder inside it; the whole-drive option is selected whenever the
+    // value is the root.
+    component SyncPairForm: Rectangle {
+        id: form
+        width: 540
+        radius: 12
+        color: theme.card
+        border.color: theme.border
+        border.width: 1
+
+        property string heading
+        property string description: ""
+        property bool showCancel: false
+        property string localPath: ""
+        property string remotePath: "/my-files"
+        property string errorText: ""
+        property int headingPixelSize: 24
+
+        signal localEdited(string value)
+        signal remoteEdited(string value)
+        signal browseRequested()
+        signal submitted(string local, string remote)
+        signal cancelled()
+
+        Column {
+            anchors.fill: parent
+            anchors.margins: 24
+            spacing: 16
+
+            Column {
+                width: parent.width
+                spacing: 8
+                Text {
+                    text: form.heading
+                    font.pixelSize: form.headingPixelSize
+                    font.bold: true
+                    color: theme.text
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                }
+                SelectableText {
+                    visible: form.description.length > 0
+                    width: parent.width
+                    color: theme.muted
+                    font.pixelSize: 13
+                    text: form.description
+                }
+            }
+
+            // ---- Local folder ----
+            Column {
+                width: parent.width
+                spacing: 6
+                Label {
+                    text: qsTr("Local folder")
+                    font.bold: true
+                    color: theme.text
+                }
+                SelectableText {
+                    width: parent.width
+                    color: theme.muted
+                    font.pixelSize: 12
+                    text: qsTr("Files you add or change here sync with the cloud")
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    TextField {
+                        id: localField
+                        width: parent.width - chooseFolderButton.width - parent.spacing
+                        // Match the button beside it so the row is flush.
+                        height: chooseFolderButton.height
+                        text: form.localPath
+                        placeholderText: qsTr("/home/you/Drive")
+                        onTextChanged: form.localEdited(text)
+                    }
+                    Button {
+                        id: chooseFolderButton
+                        text: qsTr("Choose folder")
+                        enabled: !root.appController.pickerOpen
+                        onClicked: form.browseRequested()
+                    }
+                }
+            }
+
+            // ---- What should sync ----
+            Column {
+                width: parent.width
+                spacing: 6
+                Label {
+                    text: qsTr("What should sync?")
+                    font.bold: true
+                    color: theme.text
+                }
+                SelectableText {
+                    width: parent.width
+                    color: theme.muted
+                    font.pixelSize: 12
+                    text: qsTr("Everything in your cloud drive stays mirrored")
+                }
+                // The option cards span the full form width; the gap is
+                // inside each card (see RemoteOption's leftPadding).
+                Column {
+                    width: parent.width
+                    spacing: 8
+                    // A touch more air above the first card.
+                    Item {
+                        width: 1
+                        height: 6
+                    }
+                    RemoteOption {
+                        width: parent.width
+                        selected: form.remotePath === "/my-files"
+                        title: qsTr("My entire drive (My Files)")
+                        subtitle: qsTr("Syncs everything in your cloud drive")
+                        onClicked: form.remoteEdited("/my-files")
+                    }
+                    RemoteOption {
+                        width: parent.width
+                        selectable: false // selective sync is not available yet
+                        selected: form.remotePath !== "/my-files"
+                        title: qsTr("A folder inside My Files")
+                        subtitle: form.remotePath !== "/my-files"
+                            ? form.remotePath // legacy pair: show its value
+                            : qsTr("Selective sync is coming soon")
+                    }
+                }
+            }
+
+            // ---- Error + actions ----
+            SelectableText {
+                visible: form.errorText.length > 0
+                text: form.errorText
+                color: theme.error
+                width: parent.width
+            }
+            Button {
+                width: parent.width
+                text: qsTr("Start syncing")
+                highlighted: true
+                enabled: form.localPath.length > 0 && form.remotePath.length > 0
+                         && !root.ui.pair_busy
+                onClicked: form.submitted(form.localPath, form.remotePath)
+            }
+            Button {
+                visible: form.showCancel
+                width: parent.width
+                text: qsTr("Cancel")
+                onClicked: form.cancelled()
+            }
+        }
+    }
+
+    // ---- Setup: choose the local folder + remote folder ----
+    Rectangle {
+        visible: root.sync.status === "unconfigured"
+        anchors.fill: parent
+        color: "transparent"
+
+        Flickable {
+            anchors.fill: parent
+            contentWidth: Math.max(width, 560)
+            contentHeight: setupForm.y + setupForm.height + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            SyncPairForm {
+                id: setupForm
+                anchors.top: parent.top
+                anchors.topMargin: 40
+                anchors.horizontalCenter: parent.horizontalCenter
+                heading: qsTr("Sync a folder with Rusty Drive")
+                headingPixelSize: 24
+                description: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")
+                localPath: root.pendingLocalPath
+                remotePath: root.pendingRemotePath
+                errorText: root.ui.error || root.appController.pickerError || ""
+                onLocalEdited: (value) => root.pendingLocalPath = value
+                onRemoteEdited: (value) => root.pendingRemotePath = value
+                onBrowseRequested: root.appController.browseLocalFolder()
+                onSubmitted: (local, remote) => {
+                    root.appController.clearError()
+                    root.appController.setPair(local, remote)
+                }
+            }
+        }
+    }
+
+    // ---- Configured: status view ----
+    Rectangle {
+        visible: root.sync.status !== "unconfigured" && !root.changePanelVisible
+        anchors.fill: parent
+        color: "transparent"
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 16
+            width: 460
+
+            Text {
+                text: root.isProblem ? "⚠" : "✓"
+                font.pixelSize: 48
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: root.isProblem ? theme.error : theme.ok
+            }
+            Text {
+                text: qsTr("Syncing")
+                font.pixelSize: 22
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: theme.text
+            }
+            Text {
+                text: (root.sync.local_root || "?") + "  ⇄  " + (root.sync.remote_root || "?")
+                elide: Text.ElideMiddle
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.muted
+            }
+            SelectableText {
+                text: root.sync.last_result || ""
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                color: root.isProblem ? theme.error : theme.muted
+            }
+            SelectableText {
+                visible: !!root.ui.error
+                text: root.ui.error || ""
+                color: theme.error
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            // Local folder scanned empty: ask the user before deleting
+            // anything in the cloud.
+            Row {
+                visible: root.sync.status === "paused" && !!root.sync.emptied
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                Button {
+                    text: qsTr("Restore from cloud")
+                    highlighted: true
+                    onClicked: root.appController.restoreFromCloud()
+                }
+                Button {
+                    text: qsTr("I deleted everything")
+                    onClicked: root.appController.confirmLocalDeletion()
+                }
+            }
+
+            // CLI freshness notice: the wrapper's tested CLI version is
+            // compiled in; warn when the installed CLI differs.
+            Rectangle {
+                visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
+                width: parent.width
+                radius: 6
+                color: root.ui.cli_freshness === "outdated" ? theme.errorBg : theme.warnBg
+                border.color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                Column {
+                    anchors.margins: 10
+                    anchors.fill: parent
+                    spacing: 6
+                    SelectableText {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                        text: root.ui.cli_freshness === "outdated"
+                            ? qsTr("The installed command-line client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            : qsTr("The installed command-line client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                    }
+                    Button {
+                        visible: root.ui.cli_freshness === "outdated"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: qsTr("Open download page")
+                        onClicked: root.appController.openDownloadPage()
+                    }
+                }
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                Button {
+                    text: qsTr("Sync now")
+                    onClicked: root.appController.syncNow()
+                }
+                Button {
+                    text: qsTr("Open folder")
+                    onClicked: root.appController.openLocalFolder()
+                }
+            }
+            CheckBox {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Start at login")
+                checked: !!root.sync.autostart
+                onToggled: root.appController.setAutostart(checked)
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                Button {
+                    text: qsTr("Change…")
+                    onClicked: {
+                        root.appController.clearError()
+                        root.pendingLocalPath = root.sync.local_root || ""
+                        root.pendingRemotePath = root.sync.remote_root || "/my-files"
+                        root.changePanelVisible = true
+                    }
+                }
+                Button {
+                    text: qsTr("Sign out")
+                    onClicked: root.appController.signOut()
+                }
+                Button {
+                    text: qsTr("Quit")
+                    onClicked: root.appController.requestQuit()
+                }
+            }
+        }
+    }
+
+    // ---- Re-picking the pair: setup form over the status view ----
+    Rectangle {
+        visible: root.changePanelVisible
+        anchors.fill: parent
+        color: theme.panel
+
+        Flickable {
+            anchors.fill: parent
+            contentWidth: Math.max(width, 560)
+            contentHeight: changeForm.y + changeForm.height + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            SyncPairForm {
+                id: changeForm
+                anchors.top: parent.top
+                anchors.topMargin: 40
+                anchors.horizontalCenter: parent.horizontalCenter
+                heading: qsTr("Change sync folders")
+                showCancel: true
+                localPath: root.pendingLocalPath
+                remotePath: root.pendingRemotePath
+                errorText: root.ui.error || root.appController.pickerError || ""
+                onLocalEdited: (value) => root.pendingLocalPath = value
+                onRemoteEdited: (value) => root.pendingRemotePath = value
+                onBrowseRequested: root.appController.browseLocalFolder()
+                onSubmitted: (local, remote) => {
+                    root.changePanelVisible = false
+                    root.appController.clearError()
+                    root.appController.setPair(local, remote)
+                }
+                onCancelled: root.changePanelVisible = false
+            }
+        }
+    }
+}

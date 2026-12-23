@@ -1,0 +1,91 @@
+name: CLI update check
+
+# The official CLI has no self-update and no announcement channel.
+# Its releases manifest (https://proton.me/download/drive/cli/version.json)
+# is the machine-readable source of truth. This job polls it weekly and
+# opens an issue when the Stable version differs from the version this
+# repo was tested against (cli-tested.txt), so a new release is evaluated
+# and a compatible app release can be made deliberately.
+on:
+  schedule:
+    - cron: '17 6 * * 1' # weekly, Monday 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Check for a new official CLI release
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Discover latest official CLI (version.json)
+        id: latest
+        run: |
+          curl -fsSL https://proton.me/download/drive/cli/version.json -o /tmp/cli-version.json
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          data = json.load(open('/tmp/cli-version.json'))
+          stable = next(r for r in data['Releases'] if r.get('CategoryName') == 'Stable')
+          f = next(x for x in stable['Files'] if x['Platform'] == 'linux/x64')
+          print(f"version={stable['Version']}")
+          print(f"date={stable['ReleaseDate']}")
+          print(f"url={f['Url']}")
+          print(f"sha512={f['Sha512CheckSum']}")
+          EOF
+
+      - name: Verify checksum and probe the binary's own version
+        id: probe
+        run: |
+          mkdir -p /tmp/cli
+          curl -fsSL "${{ steps.latest.outputs.url }}" -o /tmp/cli/proton-drive
+          echo "${{ steps.latest.outputs.sha512 }}  /tmp/cli/proton-drive" | sha512sum -c -
+          chmod +x /tmp/cli/proton-drive
+          banner=$(/tmp/cli/proton-drive version || true)
+          echo "$banner"
+          probed=$(printf '%s\n' "$banner" | sed -n 's/.*cli-drive@\([0-9][0-9.]*\).*/\1/p' | head -1)
+          echo "probed=${probed:-${{ steps.latest.outputs.version }}}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with cli-tested.txt
+        id: cmp
+        run: |
+          tested=$(tr -d '[:space:]' < cli-tested.txt)
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.probe.outputs.probed }}" != "$tested" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open issue when the CLI changed
+        if: steps.cmp.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.probe.outputs.probed }}
+          TESTED: ${{ steps.cmp.outputs.tested }}
+          URL: ${{ steps.latest.outputs.url }}
+          RELDATE: ${{ steps.latest.outputs.date }}
+        run: |
+          n=$(gh issue list --state open --label cli-update --search "CLI $NEW in:title" --json number --jq 'length')
+          if [ "$n" != "0" ]; then
+            echo "issue already open"
+            exit 0
+          fi
+          gh label create cli-update --color 1d76db \
+            --description "Official CLI release needs evaluation" 2>/dev/null || true
+          gh issue create --title "Official CLI $NEW released (tested: $TESTED)" --label cli-update --body "$(cat <<EOF
+          A new official CLI version **$NEW** was released on $RELDATE.
+          Tested version in cli-tested.txt: **$TESTED**
+          Binary: $URL
+
+          Checklist:
+          - [ ] Download the binary, verify its SHA-512, run \`scripts/verify-cli.sh\`
+          - [ ] Probe the command surface / JSON shapes; update \`docs/cli-surface.md\`
+          - [ ] Run the ignored real-CLI tests (\`RD_REAL_CLI=1 cargo test ... -- --ignored\`)
+          - [ ] Bump \`cli-tested.txt\` (and the \`known\` range in \`crates/core/src/surface.rs\` for a new minor/major)
+          - [ ] Release
+          EOF
+          )"

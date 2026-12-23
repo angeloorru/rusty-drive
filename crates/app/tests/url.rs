@@ -1,0 +1,25 @@
+//! URL decoding edge cases.
+
+use std::path::PathBuf;
+
+use rusty_drive::url::{file_url_to_path, percent_decode};
+
+#[test]
+fn percent_decode_handles_case_escapes_and_invalid_hex() {
+    assert_eq!(percent_decode("%2f"), "/", "lowercase hex");
+    assert_eq!(percent_decode("%2F"), "/", "uppercase hex");
+    assert_eq!(percent_decode("%41%42"), "AB", "digits");
+    assert_eq!(percent_decode("%zz"), "%zz", "invalid hex kept verbatim");
+    assert_eq!(percent_decode("100%"), "100%", "dangling percent kept");
+    assert_eq!(percent_decode("a%b"), "a%b", "truncated escape kept");
+}
+
+#[test]
+fn file_url_rejects_non_file_schemes() {
+    assert!(file_url_to_path("https://example.com/x").is_none());
+    assert!(file_url_to_path("/no/scheme").is_none());
+    assert_eq!(
+        file_url_to_path("file:///tmp/a%20b").unwrap(),
+        PathBuf::from("/tmp/a b")
+    );
+}

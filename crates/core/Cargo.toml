@@ -1,0 +1,27 @@
+[package]
+name = "rusty-drive-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Typed wrapper around the official command-line client"
+
+[features]
+test-support = []
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+libc.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusty-drive-core = { path = ".", features = ["test-support"] }
+
+[[test]]
+name = "arc_cli"
+path = "tests/arc_cli.rs"
+required-features = ["test-support"]

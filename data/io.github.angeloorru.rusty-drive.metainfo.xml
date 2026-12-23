@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.angeloorru.rusty-drive</id>
+  <name>Rusty Drive</name>
+  <summary>Sync a folder with your cloud storage</summary>
+
+  <developer id="io.github.angeloorru">
+    <name>Angelo Orru</name>
+  </developer>
+  <update_contact>angelo.orru@ao-squared.co.uk</update_contact>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <description>
+    <p>
+      Rusty Drive is a two-way sync client: pick a local folder and it
+      stays mirrored with a folder in your cloud account. Add,
+      edit, rename, or delete files with your file manager and the
+      changes propagate; changes from your other devices appear locally.
+    </p>
+    <p>
+      The app lives in the system tray with a status icon, and wraps the
+      official command-line client, which performs all transfers,
+      encryption, and authentication. The client is installed separately.
+    </p>
+    <p>
+      Deletions are recoverable: the remote side is only ever moved to
+      the cloud trash, and a remote deletion mirrors locally only after a
+      complete scan confirms it.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.angeloorru.rusty-drive.desktop</launchable>
+  <provides>
+    <binary>rusty-drive</binary>
+  </provides>
+
+  <url type="homepage">https://github.com/angeloorru/rusty-drive</url>
+  <url type="bugtracker">https://github.com/angeloorru/rusty-drive/issues</url>
+  <url type="vcs-browser">https://github.com/angeloorru/rusty-drive</url>
+
+  <categories>
+    <category>Utility</category>
+    <category>FileTools</category>
+  </categories>
+  <keywords>
+    <keyword>Rusty</keyword>
+    <keyword>Drive</keyword>
+    <keyword>Sync</keyword>
+    <keyword>Cloud</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-22" />
+  </releases>
+</component>

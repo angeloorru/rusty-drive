@@ -1,0 +1,153 @@
+//! UI state serialized to QML as JSON (parsed with `JSON.parse` in QML).
+
+use serde::{Deserialize, Serialize};
+
+/// Detail sent while a pass is scanning (nothing applied yet).
+pub const SCANNING_DETAIL: &str = "Scanning…";
+/// Detail sent when a pass starts because of a local change (a watcher
+/// hint or manual "Sync now"): unlike a pure poll scan, this one shows the
+/// synchronizing icon right away.
+pub const SYNCING_DETAIL: &str = "Syncing…";
+/// Detail sent when a pass settled with nothing to do.
+pub const UP_TO_DATE_DETAIL: &str = "Up to date";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen {
+    #[default]
+    Loading,
+    /// CLI binary not found.
+    CliMissing,
+    /// No Secret Service provider reachable; login would fail.
+    KeyringHelp,
+    /// Logged out; show sign-in.
+    Login,
+    /// Authenticated; show the drive/status view.
+    Drive,
+}
+
+/// Status of the two-way sync engine (the OS-folder integration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    #[default]
+    Unconfigured,
+    Running,
+    /// A pass is in flight (see [`SyncPhase`]).
+    Syncing,
+    Offline,
+    /// The last remote scan was incomplete.
+    Warning,
+    Error,
+    /// Sync is paused until the user acts: the local folder is missing or
+    /// scanned empty while the baseline is non-empty.
+    Paused,
+}
+
+/// Phase of the pass currently in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPhase {
+    /// Timer-driven poll scan: invisible in the tray until it applies work.
+    Scan,
+    /// Local-change sync or applying operations.
+    Apply,
+    /// Waiting for a confirm pass to verify the applied batch.
+    Settle,
+}
+
+/// Typed tray status; `crate::tray::icons` maps it to the embedded tray
+/// icon. `None` from [`tray_status`] means "leave the tray as it is" (a
+/// pure scan pass that has not changed anything yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayStatus {
+    Inactive,
+    Active,
+    Synchronized,
+    Synchronizing,
+    Warning,
+    Offline,
+    Error,
+    Paused,
+}
+
+/// Current sync state shown on the drive screen and mirrored onto the
+/// tray icon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncState {
+    pub status: SyncStatus,
+    /// Current pass phase, when a pass is in flight.
+    #[serde(default)]
+    pub phase: Option<SyncPhase>,
+    pub local_root: Option<String>,
+    pub remote_root: Option<String>,
+    /// Human summary of the last pass (ops applied, or the error).
+    pub last_result: Option<String>,
+    /// True when the state is verified settled ("up to date"): the tray
+    /// may show synchronized even while `last_result` still reports what
+    /// was just applied.
+    pub settled: bool,
+    /// The local folder scanned empty while the baseline was non-empty:
+    /// the user must confirm the deletion or restore from the cloud.
+    #[serde(default)]
+    pub emptied: bool,
+    /// XDG autostart entry present (start at login).
+    pub autostart: bool,
+}
+
+/// Tray status for the current UI state. `None` means "leave the tray as
+/// it is" (a pure scan pass that has not changed anything yet).
+pub fn tray_status(state: &UiState) -> Option<TrayStatus> {
+    let Some(s) = state.sync.as_ref() else {
+        // No sync state: active while sign-in is in progress, inactive
+        // otherwise (signed out or nothing configured).
+        return Some(if state.busy {
+            TrayStatus::Active
+        } else {
+            TrayStatus::Inactive
+        });
+    };
+    match s.status {
+        // A pure poll scan has not changed anything yet: leave the tray
+        // untouched instead of flashing "synchronizing".
+        SyncStatus::Syncing if s.phase == Some(SyncPhase::Scan) => None,
+        SyncStatus::Offline => Some(TrayStatus::Offline),
+        SyncStatus::Warning => Some(TrayStatus::Warning),
+        SyncStatus::Error => Some(TrayStatus::Error),
+        SyncStatus::Paused => Some(TrayStatus::Paused),
+        SyncStatus::Running | SyncStatus::Syncing => {
+            if s.settled {
+                Some(TrayStatus::Synchronized)
+            } else {
+                Some(TrayStatus::Synchronizing)
+            }
+        }
+        SyncStatus::Unconfigured => Some(TrayStatus::Inactive),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UiState {
+    pub screen: Screen,
+    pub busy: bool,
+    /// CLI version this build was tested against (from cli-tested.txt).
+    pub cli_tested: Option<String>,
+    /// "current" | "outdated" | "newer"; None when unknown/unparseable.
+    pub cli_freshness: Option<crate::version::CliFreshness>,
+    pub error: Option<String>,
+    /// Sign-in URL emitted by `auth login` (sensitive: shown, never logged).
+    pub login_url: Option<String>,
+    pub cli_version: Option<String>,
+    /// CLI version outside the probed range (untested-surface warning).
+    pub cli_untested: bool,
+    pub sync: Option<SyncState>,
+    /// A SetPair request is running its CLI probes; disable double submits.
+    #[serde(default)]
+    pub pair_busy: bool,
+}
+
+impl UiState {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("UiState serialization cannot fail")
+    }
+}
