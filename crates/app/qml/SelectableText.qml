@@ -47,4 +47,13 @@ Item {
         selectedTextColor: theme.selectionText
         activeFocusOnPress: false
     }
+    // The overlay never takes focus, so the standard copy shortcut
+    // would never reach it: handle it here instead. Enabled only
+    // while this instance holds a selection, so exactly the selected
+    // text ends up on the clipboard.
+    Shortcut {
+        sequence: StandardKey.Copy
+        enabled: editor.selectedText.length > 0
+        onActivated: editor.copy()
+    }
 }
