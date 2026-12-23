@@ -38,10 +38,13 @@ sync engine, the tray indicator, and the GUI.
 
 ## Installing
 
+Packages are not published yet (the packaging workflow is planned, not
+implemented). The sections below describe the planned release layout.
+
 ### Arch Linux
 
-The release workflow publishes a signed pacman package on every GitHub
-release. Install it directly:
+The planned release workflow will publish a signed pacman package on
+every GitHub release. Install it directly:
 
 ```sh
 curl -fsSL https://angeloorru.github.io/rusty-drive/signing-key.gpg | sudo pacman-key --add -
@@ -60,7 +63,7 @@ Server = https://angeloorru.github.io/rusty-drive/x86_64/
 
 ### Flatpak
 
-Each release also ships a single-file Flatpak bundle:
+Each release will also ship a single-file Flatpak bundle:
 
 ```sh
 flatpak install --user rusty-drive-v0.1.0.flatpak
@@ -101,7 +104,7 @@ app's login screen.
 Tests (offline, no account needed):
 
 ```sh
-cargo test --workspace --features rusty-drive-core/test-support
+cargo test --workspace
 ```
 
 Real-account integration tests (require the CLI and a session):
@@ -117,7 +120,7 @@ RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --n
 
 | Path | What it is |
 |---|---|
-| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root, conflict policy |
+| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root |
 | `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the status view |
 | `~/.local/state/rusty-drive/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
 | `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
