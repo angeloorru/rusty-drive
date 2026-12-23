@@ -6,18 +6,11 @@ use std::process::Command;
 
 use tracing::warn;
 
-/// The spawn command for a target (test hook).
-pub fn open_command(target: &OsStr) -> Command {
-    let mut cmd = Command::new("xdg-open");
-    cmd.arg(target);
-    cmd
-}
-
 /// Open a URL or local path with the desktop default handler
 /// (`xdg-open`), never through a shell. The child is reaped on a detached
 /// thread so finished handlers do not linger as zombies.
 pub fn open_target(target: &OsStr) {
-    match open_command(target).spawn() {
+    match Command::new("xdg-open").arg(target).spawn() {
         Ok(mut child) => {
             let label = target.to_os_string();
             std::thread::spawn(move || match child.wait() {

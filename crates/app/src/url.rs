@@ -8,6 +8,12 @@ pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(percent_decode(rest)))
 }
 
+/// Convert a `file://` URL to a local path, or use the raw string when it
+/// is not a URL (older UI builds and the setup form pass plain paths).
+pub fn to_path_or_raw(url: &str) -> PathBuf {
+    file_url_to_path(url).unwrap_or_else(|| PathBuf::from(url))
+}
+
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

@@ -19,11 +19,9 @@ fn strip_prefix_is_segment_aware() {
 }
 
 #[test]
-fn segments_roundtrip() {
+fn segments_unescape() {
     let p = RemotePath::parse("/my-files/x\\/y/z").unwrap();
     assert_eq!(p.segments(), vec!["my-files", "x/y", "z"]);
-    let rebuilt = RemotePath::from_segments(p.segments()).unwrap();
-    assert_eq!(rebuilt, p);
 }
 
 #[test]
@@ -38,8 +36,6 @@ fn rejects_bad_paths() {
 #[test]
 fn root_handling() {
     assert!(RemotePath::parse("/").unwrap().as_str().is_empty());
-    assert!(RemotePath::root().is_section_root());
-    assert!(!RemotePath::parse("/my-files/a").unwrap().is_section_root());
     assert_eq!(RemotePath::root().file_name().as_deref(), Some("my-files"));
     assert_eq!(RemotePath::parse("/").unwrap().file_name(), None);
 }
@@ -50,24 +46,19 @@ fn root_sentinel_joins_and_roundtrips_as_absolute_paths() {
     let joined = root.join("my-files").unwrap();
     assert_eq!(joined.as_str(), "/my-files");
     assert_eq!(joined, RemotePath::root());
-    assert_eq!(root.join_uid("u1").unwrap().as_str(), "/u1");
 
     let sibling = RemotePath::root().parent().unwrap().join("trash").unwrap();
     assert_eq!(sibling.as_str(), "/trash");
     assert_eq!(RemotePath::parse(sibling.as_str()).unwrap(), sibling);
 
-    let empty = RemotePath::from_segments(std::iter::empty()).unwrap();
-    assert_eq!(empty, root);
-    assert!(empty.segments().is_empty());
-    assert_eq!(empty.join("a").unwrap().as_str(), "/a");
+    assert!(root.segments().is_empty());
+    assert_eq!(root.join("a").unwrap().as_str(), "/a");
 }
 
 #[test]
-fn display_and_join_uid() {
+fn display_roundtrips() {
     let p = RemotePath::parse("/my-files/docs").unwrap();
     assert_eq!(p.to_string(), "/my-files/docs");
-    let u = RemotePath::root().join_uid("abc").unwrap();
-    assert!(u.as_str().contains("abc"));
 }
 
 #[test]
@@ -103,11 +94,6 @@ fn escaped_trailing_slash_in_name_roundtrips() {
 fn empty_and_bad_inputs_are_rejected() {
     assert!(RemotePath::parse("").is_err());
     assert!(RemotePath::parse("   ").is_err());
-    assert!(RemotePath::from_segments(vec!["..".to_string()]).is_err());
-    assert!(RemotePath::from_segments(vec![String::new()]).is_err());
-    assert!(RemotePath::root().join_uid("").is_err());
-    assert!(RemotePath::root().join_uid("a/b").is_err());
-    assert!(RemotePath::root().join_uid("a\\b").is_err());
 }
 
 #[test]
@@ -115,12 +101,8 @@ fn strip_prefix_equal_paths_yield_empty_suffix() {
     let base = RemotePath::parse("/my-files/docs").unwrap();
     let same = RemotePath::parse("/my-files/docs").unwrap();
     assert_eq!(same.strip_prefix(&base).unwrap(), Vec::<String>::new());
-    assert!(
-        !same.is_under(&base),
-        "equal paths are not under one another"
-    );
     let child = RemotePath::parse("/my-files/docs/a.txt").unwrap();
-    assert!(child.is_under(&base));
+    assert_eq!(child.strip_prefix(&base).unwrap(), vec!["a.txt"]);
 }
 
 #[test]

@@ -18,9 +18,16 @@ fn row(rel: &[&str], missing: u32) -> BaselineRow {
     }
 }
 
+/// Open a fresh on-disk database; the temp dir keeps it alive.
+fn open_temp() -> (tempfile::TempDir, StateDb) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = StateDb::open(&dir.path().join("state.db")).unwrap();
+    (dir, db)
+}
+
 #[test]
 fn roundtrip_and_counters() {
-    let mut db = StateDb::in_memory().unwrap();
+    let (_tmp, mut db) = open_temp();
     assert!(db.rows().unwrap().is_empty());
 
     db.upsert_row(&row(&["docs", "a.txt"], 0)).unwrap();
@@ -40,21 +47,16 @@ fn roundtrip_and_counters() {
 }
 
 #[test]
-fn pair_uuid_and_clear() {
-    let mut db = StateDb::in_memory().unwrap();
-    assert!(db.pair_uuid().unwrap().is_none());
-    db.set_pair_uuid("pair-1").unwrap();
-    assert_eq!(db.pair_uuid().unwrap().as_deref(), Some("pair-1"));
-
+fn clear_drops_all_rows() {
+    let (_tmp, mut db) = open_temp();
     db.upsert_row(&row(&["a.txt"], 0)).unwrap();
     db.clear().unwrap();
     assert!(db.rows().unwrap().is_empty());
-    assert!(db.pair_uuid().unwrap().is_none());
 }
 
 #[test]
 fn transaction_commits_all_or_nothing() {
-    let mut db = StateDb::in_memory().unwrap();
+    let (_tmp, mut db) = open_temp();
     let rel_a = vec!["a.txt".to_string()];
     let rel_b = vec!["b.txt".to_string()];
     db.upsert_row(&row(&["a.txt"], 0)).unwrap();
@@ -85,7 +87,7 @@ fn transaction_commits_all_or_nothing() {
 
 #[test]
 fn corrupt_rel_json_reads_as_error() {
-    let db = StateDb::in_memory().unwrap();
+    let (_tmp, db) = open_temp();
     db.conn
         .execute(
             "INSERT INTO baseline (rel, local_is_dir, local_size, local_mtime_ms,

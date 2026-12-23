@@ -71,6 +71,8 @@ struct CappedLines {
     stdout: ChildStdout,
     carry: Vec<u8>,
     cap: usize,
+    /// `carry[..scanned]` has no newline (already searched).
+    scanned: usize,
 }
 
 impl CappedLines {
@@ -79,6 +81,7 @@ impl CappedLines {
             stdout,
             carry: Vec::new(),
             cap,
+            scanned: 0,
         }
     }
 
@@ -86,20 +89,29 @@ impl CappedLines {
         self.stdout.read(buf).await
     }
 
-    /// Append a chunk and return every complete line it finished.
+    /// Append a chunk and return every complete line it finished. Only the
+    /// bytes past the last newline are searched on each call, so a very
+    /// long line costs one pass total, not one pass per chunk.
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<String>> {
         self.carry.extend_from_slice(chunk);
         let mut lines = Vec::new();
-        while let Some(pos) = self.carry.iter().position(|&b| b == b'\n') {
-            if pos > self.cap {
+        loop {
+            let rest = &self.carry[self.scanned..];
+            let Some(pos) = rest.iter().position(|&b| b == b'\n') else {
+                self.scanned = self.carry.len();
+                break;
+            };
+            let end = self.scanned + pos;
+            if end > self.cap {
                 return Err(Error::OutputOverflow(self.cap));
             }
-            let mut line: Vec<u8> = self.carry.drain(..=pos).collect();
+            let mut line: Vec<u8> = self.carry.drain(..=end).collect();
             line.pop();
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
             lines.push(String::from_utf8_lossy(&line).into_owned());
+            self.scanned = 0;
         }
         if self.carry.len() > self.cap {
             return Err(Error::OutputOverflow(self.cap));

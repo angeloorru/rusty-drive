@@ -6,7 +6,7 @@
 //! QObject side only drains events during `pollEvents()`, so nothing
 //! crosses threads into Qt).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -284,7 +284,7 @@ impl Service {
             .settings
             .cli_path
             .as_ref()
-            .map(|p| crate::url::file_url_to_path(p).unwrap_or_else(|| PathBuf::from(p)));
+            .map(|p| crate::url::to_path_or_raw(p));
         match locate::locate(explicit.as_deref()) {
             None => {
                 warn!("CLI unavailable; showing the missing-CLI screen");
@@ -432,8 +432,7 @@ impl Service {
             Command::CancelLogin => self.cancel_login(),
             Command::Logout => self.logout().await,
             Command::SetCliPath(path) => {
-                let path_buf =
-                    crate::url::file_url_to_path(&path).unwrap_or_else(|| PathBuf::from(&path));
+                let path_buf = crate::url::to_path_or_raw(&path);
                 if let Err(message) = validate_cli_path(&path_buf) {
                     self.set_error(message);
                     return true;
@@ -492,7 +491,7 @@ impl Service {
             .settings
             .cli_path
             .as_ref()
-            .map(|p| crate::url::file_url_to_path(p).unwrap_or_else(|| PathBuf::from(p)));
+            .map(|p| crate::url::to_path_or_raw(p));
         let Some(located) = locate::locate(explicit.as_deref()) else {
             warn!("CLI binary not found");
             self.publish(UiState {
@@ -710,8 +709,7 @@ impl Service {
         // (older UI builds sent the raw folder-dialog URL). Create the
         // folder, canonicalize it once, and use the normalized values for
         // settings, pair hashing, and the sync loop.
-        let local_path =
-            crate::url::file_url_to_path(local).unwrap_or_else(|| PathBuf::from(local));
+        let local_path = crate::url::to_path_or_raw(local);
         if let Err(e) = std::fs::create_dir_all(&local_path) {
             return Err(format!("Cannot use local folder: {e}"));
         }
@@ -776,8 +774,7 @@ impl Service {
     pub async fn start_sync_loop(&mut self, cli: Arc<SubprocessCli>, local: &str, remote: &str) {
         self.stop_sync_loop().await;
         info!(local = %local, remote = %remote, "starting sync loop");
-        let local_path =
-            crate::url::file_url_to_path(local).unwrap_or_else(|| PathBuf::from(local));
+        let local_path = crate::url::to_path_or_raw(local);
         let local_key = local_path.display().to_string();
         let Ok(remote_path) = RemotePath::parse(remote) else {
             self.set_error(format!("Invalid remote folder: {remote}"));
@@ -913,7 +910,10 @@ pub fn validate_cli_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Friendly sentence for a core CLI error in login/probe paths.
+/// Friendly sentence for a core CLI error in login/probe paths. Full
+/// sentences for the login/setup screens, deliberately separate from the
+/// compact status-line wording of `user_facing_error` in the sync module
+/// (drive screen and tray tooltip).
 fn user_facing_core_error(e: &rusty_drive_core::Error) -> String {
     use rusty_drive_core::{CliErrorKind, Error as CoreError};
     match e {

@@ -119,28 +119,22 @@ fn icon_set_maps_statuses_and_dark_variants() {
     assert!(!set.for_status(TrayStatus::Synchronized, false).is_empty());
     assert!(!set.for_status(TrayStatus::Offline, false).is_empty());
     assert!(!set.for_status(TrayStatus::Offline, true).is_empty());
-    assert_eq!(
+    // Dark variants exist only for offline and paused: the dark lookup
+    // returns different pixels there, and falls back to the light icon
+    // for every other status.
+    assert_ne!(
         set.for_status(TrayStatus::Offline, false)[0].data,
-        set.get("Offline").unwrap()[0].data
+        set.for_status(TrayStatus::Offline, true)[0].data
     );
-    assert_eq!(
-        set.for_status(TrayStatus::Offline, true)[0].data,
-        set.get("Offline.Dark").unwrap()[0].data
-    );
-    // Dark variants only for offline and paused.
-    assert_eq!(
-        set.for_status(TrayStatus::Synchronized, true)[0].data,
-        set.get("Synchronized").unwrap()[0].data
-    );
-    assert_eq!(
+    assert_ne!(
         set.for_status(TrayStatus::Paused, false)[0].data,
-        set.get("Paused").unwrap()[0].data
+        set.for_status(TrayStatus::Paused, true)[0].data
     );
     assert_eq!(
-        set.for_status(TrayStatus::Paused, true)[0].data,
-        set.get("Paused.Dark").unwrap()[0].data
+        set.for_status(TrayStatus::Synchronized, false)[0].data,
+        set.for_status(TrayStatus::Synchronized, true)[0].data
     );
-    // Every status maps to a bundled icon.
+    // Every status maps to a bundled icon, in both color schemes.
     for status in [
         TrayStatus::Active,
         TrayStatus::Inactive,
@@ -148,9 +142,11 @@ fn icon_set_maps_statuses_and_dark_variants() {
         TrayStatus::Synchronizing,
         TrayStatus::Warning,
         TrayStatus::Error,
+        TrayStatus::Offline,
         TrayStatus::Paused,
     ] {
         assert!(!set.for_status(status, false).is_empty(), "{status:?}");
+        assert!(!set.for_status(status, true).is_empty(), "{status:?} dark");
     }
 }
 

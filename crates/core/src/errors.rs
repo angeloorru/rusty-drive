@@ -190,17 +190,6 @@ fn contains_standalone(haystack: &str, needle: &str) -> bool {
 }
 
 impl Error {
-    /// Convenience: is this error the "not authenticated" classification?
-    pub fn is_not_authenticated(&self) -> bool {
-        matches!(
-            self,
-            Error::CliFailed {
-                kind: CliErrorKind::NotAuthenticated,
-                ..
-            }
-        )
-    }
-
     pub fn kind(&self) -> Option<CliErrorKind> {
         match self {
             Error::CliFailed { kind, .. } => Some(*kind),

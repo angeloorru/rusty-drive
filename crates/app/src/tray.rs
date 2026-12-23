@@ -129,12 +129,11 @@ fn standard(label: &str, f: fn(&mut TrayState)) -> MenuItem<TrayState> {
 
 /// Update message for the background tray thread.
 #[derive(Debug)]
-enum TrayMsg {
-    Update {
-        status: Option<TrayStatus>,
-        tooltip: String,
-        dark: bool,
-    },
+struct TrayMsg {
+    /// Status change (None = status unchanged).
+    status: Option<TrayStatus>,
+    tooltip: String,
+    dark: bool,
 }
 
 /// How long [`spawn`] waits to learn whether the tray service started.
@@ -158,7 +157,7 @@ impl TrayHandle {
     /// service could not start.
     pub fn update(&self, status: Option<TrayStatus>, tooltip: String, dark: bool) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(TrayMsg::Update {
+            let _ = tx.send(TrayMsg {
                 status,
                 tooltip,
                 dark,
@@ -187,7 +186,7 @@ pub fn spawn() -> TrayHandle {
             match state.spawn() {
                 Ok(handle) => {
                     let _ = ready_tx.send(true);
-                    while let Ok(TrayMsg::Update {
+                    while let Ok(TrayMsg {
                         status,
                         tooltip,
                         dark,

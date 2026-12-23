@@ -99,7 +99,6 @@ fn helpers_classify_offline_and_auth() {
         stderr: "getaddrinfo ENOTFOUND api.proton.me".into(),
     };
     assert_eq!(offline.kind(), Some(CliErrorKind::Offline));
-    assert!(!offline.is_not_authenticated());
     assert!(offline.is_offline());
     assert!(Error::Timeout.is_offline());
 
@@ -108,7 +107,6 @@ fn helpers_classify_offline_and_auth() {
         kind: CliErrorKind::NotAuthenticated,
         stderr: "You need to login first".into(),
     };
-    assert!(auth.is_not_authenticated());
     assert!(!auth.is_offline());
 
     assert_eq!(Error::Timeout.kind(), None);

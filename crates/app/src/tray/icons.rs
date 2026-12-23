@@ -120,8 +120,6 @@ pub fn decode_ico(bytes: &[u8]) -> Result<Vec<Decoded>, Error> {
 /// The bundled notification icons, decoded once at startup.
 #[derive(Debug)]
 pub struct IconSet {
-    /// Status name ("Active", "Offline.Dark", ...) to decoded frames.
-    by_name: BTreeMap<&'static str, Vec<Decoded>>,
     /// Prepared SNI pixmaps per icon name, built once with the set so
     /// `for_status` does not rebuild frame metadata on every DBus read.
     prepared: BTreeMap<&'static str, Vec<ksni::Icon>>,
@@ -206,7 +204,6 @@ impl IconSet {
     /// compile-time resource, so that is a build bug, not a runtime
     /// failure).
     pub fn load_embedded() -> Self {
-        let mut by_name = BTreeMap::new();
         let mut prepared = BTreeMap::new();
         for (name, bytes) in EMBEDDED {
             let frames = decode_ico(bytes).expect("bundled icon decodes");
@@ -218,10 +215,9 @@ impl IconSet {
                     data: d.data.clone(),
                 })
                 .collect();
-            by_name.insert(*name, frames);
             prepared.insert(*name, pixmaps);
         }
-        Self { by_name, prepared }
+        Self { prepared }
     }
 
     /// SNI pixmaps for one tray status. Status names mirror the upstream
@@ -254,10 +250,5 @@ impl IconSet {
             Some(icons) => icons.clone(),
             None => Vec::new(),
         }
-    }
-
-    /// Frames for one named icon (tests).
-    pub fn get(&self, name: &str) -> Option<&Vec<Decoded>> {
-        self.by_name.get(name)
     }
 }

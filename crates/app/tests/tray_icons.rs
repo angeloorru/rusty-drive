@@ -19,6 +19,20 @@ const NAMES: [&str; 10] = [
     "Warning",
 ];
 
+/// Every bundled icon as the (status, dark) lookup that selects it.
+const STATUS_MAP: [(TrayStatus, bool, &str); 10] = [
+    (TrayStatus::Active, false, "Active"),
+    (TrayStatus::Error, false, "Error"),
+    (TrayStatus::Inactive, false, "Inactive"),
+    (TrayStatus::Offline, false, "Offline"),
+    (TrayStatus::Offline, true, "Offline.Dark"),
+    (TrayStatus::Paused, false, "Paused"),
+    (TrayStatus::Paused, true, "Paused.Dark"),
+    (TrayStatus::Synchronized, false, "Synchronized"),
+    (TrayStatus::Synchronizing, false, "Synchronizing"),
+    (TrayStatus::Warning, false, "Warning"),
+];
+
 fn icon_path(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../resources/icons/notification")
@@ -79,23 +93,14 @@ fn inactive_16px_golden_pixels() {
 #[test]
 fn load_embedded_matches_files_on_disk() {
     let set = IconSet::load_embedded();
-    for name in NAMES {
+    for (status, dark, name) in STATUS_MAP {
         let from_disk = decode_ico(&std::fs::read(icon_path(name)).unwrap()).unwrap();
-        let embedded = set.get(name).expect("embedded set has the icon");
-        assert_eq!(embedded, &from_disk, "{name}: embedded matches disk");
-    }
-    // Selection logic: dark variants only for offline and paused.
-    for (status, dark, expected) in [
-        (TrayStatus::Offline, false, "Offline"),
-        (TrayStatus::Offline, true, "Offline.Dark"),
-        (TrayStatus::Paused, false, "Paused"),
-        (TrayStatus::Paused, true, "Paused.Dark"),
-        (TrayStatus::Synchronized, true, "Synchronized"),
-        (TrayStatus::Error, false, "Error"),
-        (TrayStatus::Inactive, false, "Inactive"),
-    ] {
         let pix = set.for_status(status, dark);
-        let reference = &set.get(expected).unwrap()[0];
-        assert_eq!(pix[0].data, reference.data, "{status:?} dark={dark}");
+        assert_eq!(pix.len(), from_disk.len(), "{name}: frame count");
+        for (p, f) in pix.iter().zip(&from_disk) {
+            assert_eq!(p.width as u32, f.width, "{name}: width");
+            assert_eq!(p.height as u32, f.height, "{name}: height");
+            assert_eq!(p.data, f.data, "{name}: pixels");
+        }
     }
 }

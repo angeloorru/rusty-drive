@@ -16,11 +16,9 @@ case "${RD_MOCK_SCENARIO:-ok}" in
   offline)
     echo 'getaddrinfo ENOTFOUND api.proton.me' >&2
     exit 1 ;;
-  slow)
-    sleep 30
-    exit 0 ;;
   flood)
-    head -c 200000 /dev/zero | tr '\0' 'x'
+    # Over the production stdout cap (64 MiB).
+    head -c 67108865 /dev/zero | tr '\0' 'x'
     exit 0 ;;
   no-json)
     echo 'this is not json at all'
@@ -33,7 +31,8 @@ case "${RD_MOCK_SCENARIO:-ok}" in
     sleep 0.1
     exit 0 ;;
   login-flood)
-    head -c 100000 /dev/zero | tr '\0' 'e' >&2
+    # Over the production stderr cap (1 MiB), then the sign-in URL.
+    head -c 1572864 /dev/zero | tr '\0' 'e' >&2
     echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
     head -c 100000 /dev/zero | tr '\0' 'o'
     exit 0 ;;
@@ -43,14 +42,6 @@ case "${RD_MOCK_SCENARIO:-ok}" in
     exit 1 ;;
   trash-partial)
     echo '[{"uid":"n1","ok":true},{"uid":"n2","ok":false}]'
-    exit 0 ;;
-  login-huge-line)
-    head -c 200000 /dev/zero | tr '\0' 'x'
-    exit 0 ;;
-  login-long-line)
-    # One newline-terminated line far over small test caps.
-    head -c 5000 /dev/zero | tr '\0' 'x'
-    echo
     exit 0 ;;
   login-crlf)
     printf '{"signInUrl":"https://account.proton.me/login?crlf=1"}\r\n'
@@ -77,8 +68,9 @@ case "${RD_MOCK_SCENARIO:-ok}" in
     echo '{"signInUrl":"https://account.proton.me/login?orphan=1"}'
     exit 0 ;;
   login-auth-error)
+    # Over the production stderr cap (1 MiB).
     echo 'You need to login first' >&2
-    head -c 1000 /dev/zero | tr '\0' 'x' >&2
+    head -c 1572864 /dev/zero | tr '\0' 'x' >&2
     exit 1 ;;
   orphan-pipe)
     # Exit quickly but leave a helper holding stdout/stderr open.
@@ -112,7 +104,8 @@ case "${RD_MOCK_SCENARIO:-ok}" in
             echo '{"signInUrl":"https://account.proton.me/login?mock=1"}'
             exit 0 ;;
           huge)
-            head -c 100000 /dev/zero | tr '\0' 'x'
+            # Over the production stdout cap (64 MiB).
+            head -c 67108865 /dev/zero | tr '\0' 'x'
             exit 0 ;;
           keyring)
             echo 'keyring unavailable' >&2

@@ -57,22 +57,6 @@ impl RemotePath {
         Ok(Self(s.to_owned()))
     }
 
-    /// Build a path from unescaped segments (escapes applied here).
-    pub fn from_segments<I>(segments: I) -> Result<Self>
-    where
-        I: IntoIterator<Item = String>,
-    {
-        let mut out = String::new();
-        for seg in segments {
-            if seg.is_empty() || seg == "." || seg == ".." {
-                return Err(Error::InvalidPath(format!("bad segment: {seg:?}")));
-            }
-            out.push('/');
-            out.push_str(&escape_segment(&seg));
-        }
-        Ok(Self(out))
-    }
-
     /// Child by name (escapes `/` in the name).
     pub fn join(&self, name: &str) -> Result<Self> {
         if name.is_empty() || name == "." || name == ".." {
@@ -84,25 +68,9 @@ impl RemotePath {
         Ok(Self(s))
     }
 
-    /// Child addressed by UID (UIDs are never escaped).
-    pub fn join_uid(&self, uid: &str) -> Result<Self> {
-        if uid.is_empty() || uid.contains(['/', '\\']) {
-            return Err(Error::InvalidPath(format!("bad uid: {uid:?}")));
-        }
-        let mut s = self.0.clone();
-        s.push('/');
-        s.push_str(uid);
-        Ok(Self(s))
-    }
-
     /// Raw path as passed to the CLI.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// `/` (top-level sections) or a section root such as `/my-files`.
-    pub fn is_section_root(&self) -> bool {
-        !self.0.contains('/') || self.0 == Self::ROOT
     }
 
     pub fn parent(&self) -> Option<Self> {
@@ -145,10 +113,6 @@ impl RemotePath {
             return None;
         }
         Some(self_segs[base_segs.len()..].to_vec())
-    }
-
-    pub fn is_under(&self, base: &Self) -> bool {
-        self.strip_prefix(base).is_some_and(|rel| !rel.is_empty())
     }
 }
 

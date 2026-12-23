@@ -8,8 +8,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::OptionalExtension;
-
 use crate::model::{BaselineRow, LocalStat, RelPath, RemoteStat};
 
 #[derive(Debug, thiserror::Error)]
@@ -54,13 +52,6 @@ impl StateDb {
         Self::init(conn)
     }
 
-    /// Open an in-memory database (tests).
-    pub fn in_memory() -> Result<Self> {
-        let conn = rusqlite::Connection::open_in_memory()?;
-        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
-        Self::init(conn)
-    }
-
     fn init(conn: rusqlite::Connection) -> Result<Self> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
@@ -71,26 +62,6 @@ impl StateDb {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         Ok(Self { conn })
-    }
-
-    /// Identity of the configured local↔remote pair. Guards against the
-    /// local root being pointed at a different remote folder.
-    pub fn pair_uuid(&self) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT value FROM meta WHERE key = 'pair_uuid'", [], |r| {
-                r.get(0)
-            })
-            .optional()?)
-    }
-
-    pub fn set_pair_uuid(&mut self, uuid: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('pair_uuid', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = ?1",
-            [uuid],
-        )?;
-        Ok(())
     }
 
     /// All baseline rows.

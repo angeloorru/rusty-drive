@@ -199,20 +199,6 @@ impl SubprocessCli {
         self
     }
 
-    /// Only for tests: shorten the post-exit stdout/stderr EOF grace.
-    #[doc(hidden)]
-    pub fn with_eof_grace(mut self, grace: Duration) -> Self {
-        self.eof_grace = grace;
-        self
-    }
-
-    /// Only for tests: shrink the output caps to make overflow testable.
-    pub fn with_caps(mut self, stdout_cap: usize, stderr_cap: usize) -> Self {
-        self.stdout_cap = stdout_cap;
-        self.stderr_cap = stderr_cap;
-        self
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }

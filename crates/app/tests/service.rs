@@ -1977,9 +1977,7 @@ async fn login_url_read_error_falls_through_to_liveness() {
     // Small caps make the oversized sign-in line overflow the reader:
     // wait_for_sign_in_url errors, the task falls through to liveness,
     // the exited child counts as success.
-    service.cli = Some(Arc::new(
-        SubprocessCli::new(mock_cli().into()).with_caps(1024, 1024),
-    ));
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
     service.begin_login().await;
 
     let state = pump_until(&mut service, &mut internal_rx, &evt_rx, |s| {

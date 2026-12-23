@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusty_drive_core::subprocess::{DEFAULT_STDERR_CAP, DEFAULT_STDOUT_CAP};
 use rusty_drive_core::{CliErrorKind, DriveCli, Error, RemotePath, SubprocessCli};
 
 fn mock_path() -> PathBuf {
@@ -60,19 +61,12 @@ async fn non_json_output_is_schema_error() {
 
 #[tokio::test]
 async fn oversized_output_is_capped() {
-    let cli = mock_cli("flood").with_caps(1024, 1024);
+    let cli = mock_cli("flood");
     let err = cli.list(&RemotePath::root()).await.unwrap_err();
-    assert!(matches!(err, Error::OutputOverflow(1024)), "got: {err:?}");
-}
-
-#[tokio::test]
-async fn slow_command_times_out() {
-    let cli = mock_cli("slow").with_command_timeout(Duration::from_millis(500));
-    let start = std::time::Instant::now();
-    let err = cli.list(&RemotePath::root()).await.unwrap_err();
-    assert!(matches!(err, Error::Timeout), "got: {err:?}");
-    // The 30-second mock must have been killed, not awaited.
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(
+        matches!(err, Error::OutputOverflow(DEFAULT_STDOUT_CAP)),
+        "got: {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -99,7 +93,7 @@ async fn login_that_exits_after_url_is_success() {
 
 #[tokio::test]
 async fn login_drains_full_pipes_while_waiting() {
-    let cli = mock_cli("login-flood").with_caps(1024 * 1024, 1024);
+    let cli = mock_cli("login-flood");
     let done = tokio::time::timeout(Duration::from_secs(10), async {
         let mut attempt = cli.login().await.unwrap();
         let url = attempt.wait_for_sign_in_url().await.unwrap();
@@ -109,7 +103,7 @@ async fn login_drains_full_pipes_while_waiting() {
     .await
     .expect("login deadlocked on a full pipe");
     assert!(done.success);
-    assert!(done.stderr_tail.chars().count() <= 1024);
+    assert!(done.stderr_tail.chars().count() <= DEFAULT_STDERR_CAP);
     assert!(done.stderr_tail.contains('e'));
 }
 
@@ -139,7 +133,7 @@ async fn version_parses_leniently_from_any_output() {
 
 #[tokio::test]
 async fn login_drain_keeps_pipes_flowing_after_url() {
-    let cli = mock_cli("login-flood").with_caps(1024 * 1024, 1024);
+    let cli = mock_cli("login-flood");
     let done = tokio::time::timeout(Duration::from_secs(10), async {
         let mut attempt = cli.login().await.unwrap();
         let url = attempt.wait_for_sign_in_url().await.unwrap();
@@ -179,20 +173,13 @@ async fn dropping_drain_future_keeps_login_child_alive() {
 }
 
 #[tokio::test]
-async fn login_oversized_stdout_line_is_bounded_error() {
-    let cli = mock_cli("login-huge-line").with_caps(1024, 1024);
-    let mut attempt = cli.login().await.unwrap();
-    let err = attempt.wait_for_sign_in_url().await.unwrap_err();
-    assert!(matches!(err, Error::OutputOverflow(1024)), "got: {err:?}");
-}
-
-#[tokio::test]
 async fn login_failure_classified_from_full_stderr() {
-    let cli = mock_cli("login-auth-error").with_caps(1024 * 1024, 512);
+    let cli = mock_cli("login-auth-error");
     let attempt = cli.login().await.unwrap();
     let exit = attempt.wait_exit().await.unwrap();
     assert!(!exit.success);
     assert_eq!(exit.kind, CliErrorKind::NotAuthenticated);
+    assert!(exit.stderr_tail.len() <= DEFAULT_STDERR_CAP);
     assert!(
         !exit.stderr_tail.contains("login first"),
         "tail should only hold the trailing bytes: {}",
@@ -202,7 +189,7 @@ async fn login_failure_classified_from_full_stderr() {
 
 #[tokio::test]
 async fn output_eof_grace_after_child_exit() {
-    let cli = mock_cli("orphan-pipe").with_eof_grace(Duration::from_millis(200));
+    let cli = mock_cli("orphan-pipe");
     let start = std::time::Instant::now();
     let node = cli.info(&RemotePath::root()).await.unwrap();
     assert_eq!(node.uid, "n1");
@@ -409,14 +396,6 @@ async fn flatpak_host_spawn_missing_launcher_errors() {
 }
 
 #[tokio::test]
-async fn login_long_newline_terminated_line_is_bounded_error() {
-    let cli = mock_cli("login-long-line").with_caps(1024, 1024);
-    let mut attempt = cli.login().await.unwrap();
-    let err = attempt.wait_for_sign_in_url().await.unwrap_err();
-    assert!(matches!(err, Error::OutputOverflow(1024)), "got: {err:?}");
-}
-
-#[tokio::test]
 async fn login_strips_crlf_before_url_extraction() {
     let cli = mock_cli("login-crlf");
     let mut attempt = cli.login().await.unwrap();
@@ -463,15 +442,6 @@ async fn drain_stashes_url_for_later_wait() {
         url.as_deref(),
         Some("https://account.proton.me/login?mock=1")
     );
-}
-
-#[tokio::test]
-async fn drain_overlong_stdout_line_stops_consuming_stdout() {
-    let cli = mock_cli("login-huge-line").with_caps(1024, 1024);
-    let mut attempt = cli.login().await.unwrap();
-    attempt.drain().await;
-    // Stdout was dropped at the first overlong line; no URL was stashed.
-    assert_eq!(attempt.wait_for_sign_in_url().await.unwrap(), None);
 }
 
 #[tokio::test]

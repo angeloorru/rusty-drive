@@ -112,7 +112,10 @@ pub fn next_idle_interval(current: Duration) -> Duration {
 }
 
 /// Short, friendly sentence for a sync failure shown in the UI; the full
-/// error is logged instead of shown.
+/// error is logged instead of shown. Compact status-line wording for the
+/// drive screen and tray tooltip, deliberately separate from
+/// `user_facing_core_error` in the service module, which uses full
+/// sentences on the login/setup screens.
 #[doc(hidden)]
 pub fn user_facing_error(e: &rusty_drive_sync::Error) -> String {
     use rusty_drive_core::{CliErrorKind, Error as CoreError};
@@ -326,7 +329,7 @@ fn arm_watch(
     } else {
         WatchMode::Parent
     };
-    if *mode == want || want == WatchMode::None {
+    if *mode == want {
         return;
     }
     let parent = root.parent();
