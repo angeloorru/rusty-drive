@@ -99,11 +99,21 @@ link to the download page.
 
 Dependencies (Arch/Arch based): `rust`, `qt6-base`, `qt6-declarative`,
 `cmake`, and the official CLI binary on `PATH`
-(`~/.local/bin/proton-drive`).
+(`~/.local/bin/proton-drive`). Install the build tools with:
+
+```sh
+sudo pacman -S rust qt6-base qt6-declarative cmake
+```
 
 ```sh
 cargo build --release -p rusty-drive
 # binary at target/release/rusty-drive
+```
+
+Run it locally from source:
+
+```sh
+cargo run --release -p rusty-drive
 ```
 
 The app runs without a session DBus, but the tray icon needs a running
