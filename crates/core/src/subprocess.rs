@@ -45,8 +45,8 @@ pub struct CliEnv {
     pub cache_dir: Option<PathBuf>,
     /// `PROTON_DRIVE_LOG_LEVEL`.
     pub log_level: Option<String>,
-    /// Additional environment variables applied to every invocation.
-    /// Primarily a test hook (mock scenario selection); applied last.
+    /// Additional environment variables applied to every invocation,
+    /// after the named overrides.
     pub extra_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
@@ -191,11 +191,6 @@ impl SubprocessCli {
 
     pub fn with_env(mut self, env: CliEnv) -> Self {
         self.env = env;
-        self
-    }
-
-    pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
-        self.command_timeout = timeout;
         self
     }
 

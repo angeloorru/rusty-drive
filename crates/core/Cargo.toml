@@ -19,6 +19,7 @@ zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rusty-drive-core = { path = ".", features = ["test-support"] }
 
 [[test]]
 name = "arc_cli"

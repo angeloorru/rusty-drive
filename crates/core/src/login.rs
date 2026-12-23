@@ -171,6 +171,7 @@ impl LoginAttempt {
 
     /// A completed, successful attempt (for `InMemoryCli` and tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fake() -> Self {
         Self {
             child: None,
