@@ -119,7 +119,7 @@ Item {
 
                 // ---- Waiting for the browser sign-in ----
                 Rectangle {
-                    visible: root.ui.busy
+                    visible: !!root.ui.busy
                     width: parent.width
                     radius: 8
                     color: theme.hoverBg
@@ -134,7 +134,7 @@ Item {
                             width: parent.width
                             spacing: 12
                             BusyIndicator {
-                                running: root.ui.busy
+                                running: !!root.ui.busy
                             }
                             Column {
                                 width: parent.width - 48 - parent.spacing
@@ -215,8 +215,8 @@ Item {
                     spacing: 8
 
                     BusyIndicator {
-                        visible: root.ui.cli_checking
-                        running: root.ui.cli_checking
+                        visible: !!root.ui.cli_checking
+                        running: !!root.ui.cli_checking
                         width: 16
                         height: 16
                         anchors.verticalCenter: parent.verticalCenter
