@@ -84,6 +84,12 @@ fn main() {
         .set_organization_name(&QString::from("rustydrive"));
     app.pin_mut()
         .set_application_name(&QString::from("rusty-drive"));
+    // Match the installed desktop file so the window manager resolves this
+    // window's app id and icon (KWin decorations use the icon when laying
+    // out the title bar). Qt exposes it as a static method.
+    cxx_qt_lib::QGuiApplication::set_desktop_file_name(&QString::from(
+        "io.github.angeloorru.rusty-drive",
+    ));
     // Close-to-tray: Main.qml vetoes window closes and hides instead, so
     // the default quit-on-last-window-closed never fires.
     let mut engine = QQmlApplicationEngine::new();
