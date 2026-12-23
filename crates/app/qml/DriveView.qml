@@ -90,12 +90,14 @@ Item {
                 width: option.width - 12 - 18 - 2 * parent.spacing
                 spacing: 2
                 SelectableText {
+                    theme: theme
                     text: option.title
                     font.bold: true
                     color: option.selectable ? theme.text : theme.muted
                     width: parent.width
                 }
                 SelectableText {
+                    theme: theme
                     visible: option.subtitle.length > 0
                     text: option.subtitle
                     color: theme.muted
@@ -103,39 +105,6 @@ Item {
                     width: parent.width
                 }
             }
-        }
-    }
-
-    // Text the user can select and copy: a Text for layout plus an
-    // invisible read-only TextEdit overlay that captures the selection.
-    component SelectableText: Item {
-        id: sel
-        width: parent.width
-        implicitHeight: label.implicitHeight
-        property alias text: label.text
-        property alias color: label.color
-        property alias font: label.font
-        property alias horizontalAlignment: label.horizontalAlignment
-
-        Text {
-            id: label
-            anchors.fill: parent
-            width: parent.width
-            wrapMode: Text.WordWrap
-            color: theme.muted
-        }
-        TextEdit {
-            id: editor
-            anchors.fill: parent
-            readOnly: true
-            selectByMouse: true
-            persistentSelection: true
-            textFormat: TextEdit.PlainText
-            wrapMode: TextEdit.Wrap
-            text: label.text
-            font: label.font
-            color: "transparent"
-            activeFocusOnPress: false
         }
     }
 
@@ -182,6 +151,7 @@ Item {
                     wrapMode: Text.WordWrap
                 }
                 SelectableText {
+                    theme: theme
                     visible: form.description.length > 0
                     width: parent.width
                     color: theme.muted
@@ -200,6 +170,7 @@ Item {
                     color: theme.text
                 }
                 SelectableText {
+                    theme: theme
                     width: parent.width
                     color: theme.muted
                     font.pixelSize: 12
@@ -236,6 +207,7 @@ Item {
                     color: theme.text
                 }
                 SelectableText {
+                    theme: theme
                     width: parent.width
                     color: theme.muted
                     font.pixelSize: 12
@@ -272,6 +244,7 @@ Item {
 
             // ---- Error + actions ----
             SelectableText {
+                theme: theme
                 visible: form.errorText.length > 0
                 text: form.errorText
                 color: theme.error
@@ -360,12 +333,14 @@ Item {
                 color: theme.muted
             }
             SelectableText {
+                theme: theme
                 text: root.sync.last_result || ""
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 color: root.isProblem ? theme.error : theme.muted
             }
             SelectableText {
+                theme: theme
                 visible: !!root.ui.error
                 text: root.ui.error || ""
                 color: theme.error
@@ -403,6 +378,7 @@ Item {
                     anchors.fill: parent
                     spacing: 6
                     SelectableText {
+                        theme: theme
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn

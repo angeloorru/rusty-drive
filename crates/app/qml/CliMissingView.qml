@@ -13,125 +13,6 @@ Item {
     property var appState: ({})
     property var ui: root.appState || ({})
 
-    // Text the user can select and copy (same pattern as the other views).
-    component SelectableText: Item {
-        id: sel
-        width: parent.width
-        implicitHeight: label.implicitHeight
-        property alias text: label.text
-        property alias color: label.color
-        property alias font: label.font
-        property alias horizontalAlignment: label.horizontalAlignment
-
-        Text {
-            id: label
-            anchors.fill: parent
-            width: parent.width
-            wrapMode: Text.WordWrap
-            color: theme.muted
-            // Hidden while a selection is active: the editor renders the
-            // text itself then, so the label's glyphs do not show through
-            // the translucent selection highlight and look doubled.
-            visible: editor.selectedText.length === 0
-        }
-        TextEdit {
-            id: editor
-            anchors.fill: parent
-            readOnly: true
-            selectByMouse: true
-            persistentSelection: true
-            textFormat: TextEdit.PlainText
-            wrapMode: TextEdit.Wrap
-            text: label.text
-            font: label.font
-            // Transparent while the label renders the text; opaque during
-            // a selection so the text stays readable outside the highlight.
-            color: editor.selectedText.length === 0 ? "transparent" : label.color
-            // Match the label's alignment so the text does not jump when
-            // the editor takes over rendering during a selection.
-            horizontalAlignment: label.horizontalAlignment
-            selectedTextColor: editor.palette.highlightedText
-            activeFocusOnPress: false
-        }
-    }
-
-    // Tinted notice box with an optional action button.
-    component Notice: Rectangle {
-        id: notice
-        width: parent.width
-        radius: 8
-        property string text: ""
-        property color tint
-        property string actionText: ""
-        signal actionClicked()
-
-        color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
-        border.width: 1
-        border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.55)
-
-        Column {
-            anchors.fill: parent
-            anchors.margins: 12
-            spacing: 8
-            SelectableText {
-                text: notice.text
-                color: notice.tint
-                width: parent.width
-            }
-            Button {
-                visible: notice.actionText.length > 0
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: notice.actionText
-                onClicked: notice.actionClicked()
-            }
-        }
-    }
-
-    // Numbered step in the "What to do" list.
-    component StepRow: Row {
-        id: step
-        width: parent.width
-        spacing: 12
-        property int number
-        property string title: ""
-        property string description: ""
-
-        Rectangle {
-            width: 22
-            height: 22
-            radius: 11
-            color: theme.accentBg
-            border.width: 1
-            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.55)
-            Text {
-                anchors.centerIn: parent
-                text: step.number
-                font.pixelSize: 12
-                font.bold: true
-                color: theme.accent
-            }
-        }
-        Column {
-            width: step.width - 22 - step.spacing
-            spacing: 2
-            Text {
-                text: step.title
-                font.pixelSize: 13
-                font.bold: true
-                color: theme.text
-                width: parent.width
-                wrapMode: Text.WordWrap
-            }
-            Text {
-                text: step.description
-                font.pixelSize: 12
-                color: theme.muted
-                width: parent.width
-                wrapMode: Text.WordWrap
-            }
-        }
-    }
-
     Flickable {
         anchors.fill: parent
         contentWidth: Math.max(width, 600)
@@ -195,6 +76,7 @@ Item {
 
                 // ---- Probing or locate errors ----
                 Notice {
+                    theme: theme
                     visible: !!root.ui.error || !!root.appController.pickerError
                     tint: theme.error
                     text: root.ui.error || root.appController.pickerError || ""
@@ -236,16 +118,19 @@ Item {
                         color: theme.text
                     }
                     StepRow {
+                        theme: theme
                         number: 1
                         title: qsTr("Install the CLI")
                         description: qsTr("Download the official CLI from Proton and put the binary anywhere, e.g. ~/.local/bin/proton-drive.")
                     }
                     StepRow {
+                        theme: theme
                         number: 2
                         title: qsTr("Tell the app where it is")
                         description: qsTr("If the binary is not on your PATH, use Locate binary to point the app at it.")
                     }
                     StepRow {
+                        theme: theme
                         number: 3
                         title: qsTr("Sign in")
                         description: qsTr("The CLI handles the whole sign-in flow; your password never enters this app.")

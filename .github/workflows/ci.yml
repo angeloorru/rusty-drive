@@ -48,6 +48,15 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # The smoke test only renders the loading screen, so the other
+      # views get their validation here: qmllint checks every QML file
+      # statically (ships in qt6-declarative-dev-tools, already
+      # installed; Ubuntu keeps it under /usr/lib/qt6/bin).
+      - name: Lint QML
+        run: |
+          QMLLINT=$(command -v qmllint || echo /usr/lib/qt6/bin/qmllint)
+          "$QMLLINT" -I crates/app/qml crates/app/qml/*.qml
+
       # Tests and the QML smoke check run headless: offscreen Qt plus a
       # private D-Bus session for the tray service. --nocapture streams
       # progress into the log.
