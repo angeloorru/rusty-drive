@@ -29,6 +29,19 @@ fn main() {
     );
     println!("cargo:rustc-env=PDW_CLI_TESTED_VERSION={tested}");
 
+    // cxx-qt-build tracks the QML module inputs, but emit these too so a
+    // QML-only edit always re-embeds the qrc.
+    for name in [
+        "Main.qml",
+        "CliMissingView.qml",
+        "KeyringHelpView.qml",
+        "LoginView.qml",
+        "DriveView.qml",
+    ] {
+        let qml = manifest_dir.join("qml").join(name);
+        println!("cargo:rerun-if-changed={}", qml.display());
+    }
+
     let builder =
         CxxQtBuilder::new_qml_module(QmlModule::new("org.rustydrive.drivegui").qml_files([
             "qml/Main.qml",

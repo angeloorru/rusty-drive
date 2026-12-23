@@ -89,22 +89,53 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: option.width - 12 - 18 - 2 * parent.spacing
                 spacing: 2
-                Label {
+                SelectableText {
                     text: option.title
                     font.bold: true
                     color: option.selectable ? theme.text : theme.muted
                     width: parent.width
-                    wrapMode: Text.WordWrap
                 }
-                Label {
+                SelectableText {
                     visible: option.subtitle.length > 0
                     text: option.subtitle
                     color: theme.muted
                     font.pixelSize: 12
                     width: parent.width
-                    wrapMode: Text.WordWrap
                 }
             }
+        }
+    }
+
+    // Text the user can select and copy: a Text for layout plus an
+    // invisible read-only TextEdit overlay that captures the selection.
+    component SelectableText: Item {
+        id: sel
+        width: parent.width
+        implicitHeight: label.implicitHeight
+        property alias text: label.text
+        property alias color: label.color
+        property alias font: label.font
+        property alias horizontalAlignment: label.horizontalAlignment
+
+        Text {
+            id: label
+            anchors.fill: parent
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: theme.muted
+        }
+        TextEdit {
+            id: editor
+            anchors.fill: parent
+            readOnly: true
+            selectByMouse: true
+            persistentSelection: true
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            text: label.text
+            font: label.font
+            color: "transparent"
+            activeFocusOnPress: false
         }
     }
 
@@ -150,10 +181,9 @@ Item {
                     width: parent.width
                     wrapMode: Text.WordWrap
                 }
-                Text {
+                SelectableText {
                     visible: form.description.length > 0
                     width: parent.width
-                    wrapMode: Text.WordWrap
                     color: theme.muted
                     font.pixelSize: 13
                     text: form.description
@@ -169,9 +199,8 @@ Item {
                     font.bold: true
                     color: theme.text
                 }
-                Text {
+                SelectableText {
                     width: parent.width
-                    wrapMode: Text.WordWrap
                     color: theme.muted
                     font.pixelSize: 12
                     text: qsTr("Files you add or change here sync with the cloud")
@@ -206,9 +235,8 @@ Item {
                     font.bold: true
                     color: theme.text
                 }
-                Text {
+                SelectableText {
                     width: parent.width
-                    wrapMode: Text.WordWrap
                     color: theme.muted
                     font.pixelSize: 12
                     text: qsTr("Everything in your cloud drive stays mirrored")
@@ -243,11 +271,10 @@ Item {
             }
 
             // ---- Error + actions ----
-            Label {
+            SelectableText {
                 visible: form.errorText.length > 0
                 text: form.errorText
                 color: theme.error
-                wrapMode: Text.WordWrap
                 width: parent.width
             }
             Button {
@@ -332,18 +359,16 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 color: theme.muted
             }
-            Text {
+            SelectableText {
                 text: root.sync.last_result || ""
                 width: parent.width
-                wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
                 color: root.isProblem ? theme.error : theme.muted
             }
-            Label {
+            SelectableText {
                 visible: !!root.ui.error
                 text: root.ui.error || ""
                 color: theme.error
-                wrapMode: Text.WordWrap
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
             }
@@ -377,9 +402,8 @@ Item {
                     anchors.margins: 10
                     anchors.fill: parent
                     spacing: 6
-                    Text {
+                    SelectableText {
                         width: parent.width
-                        wrapMode: Text.WordWrap
                         horizontalAlignment: Text.AlignHCenter
                         color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
                         text: root.ui.cli_freshness === "outdated"
