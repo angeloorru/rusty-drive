@@ -206,9 +206,10 @@ Item {
                 // ---- CLI client status ----
                 // Compact footer row: a small spinner while the version
                 // check runs, then either "Up to date" or an Update button
-                // to the download page (and a re-check button). Every
-                // color comes from the theme, so it reads correctly in
-                // light and dark.
+                // to the download page (and a re-check arrow). Every color
+                // comes from the theme, so it reads correctly in light and
+                // dark. The spinner and arrow keep fixed slots, so the
+                // texts never shift when a check starts or ends.
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 8
@@ -216,7 +217,7 @@ Item {
                     BusyIndicator {
                         visible: root.ui.cli_checking
                         running: root.ui.cli_checking
-                        width: root.ui.cli_checking ? 16 : 0
+                        width: 16
                         height: 16
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -247,16 +248,24 @@ Item {
                         onClicked: root.appController.openDownloadPage()
                     }
 
+                    // Bare re-check glyph: no button chrome, just the
+                    // arrow with a small hover ring (3px around it) and
+                    // a tooltip.
                     Button {
+                        id: recheck
                         visible: !root.ui.cli_checking
-                        width: visible ? implicitWidth : 0
-                        text: "↻"
-                        flat: true
-                        font.pixelSize: 12
-                        leftPadding: 8
-                        rightPadding: 8
-                        topPadding: 4
-                        bottomPadding: 4
+                        padding: 3
+                        background: Rectangle {
+                            radius: height / 2
+                            color: recheck.hovered ? theme.hoverBg : "transparent"
+                        }
+                        contentItem: Text {
+                            text: "↻"
+                            font.pixelSize: 12
+                            color: theme.muted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                         anchors.verticalCenter: parent.verticalCenter
                         ToolTip.text: qsTr("Check again")
                         ToolTip.visible: hovered
