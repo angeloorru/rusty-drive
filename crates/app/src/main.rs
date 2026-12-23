@@ -86,10 +86,16 @@ fn main() -> std::process::ExitCode {
         .set_application_name(&QString::from("rusty-drive"));
     // Match the installed desktop file so the window manager resolves this
     // window's app id and icon (KWin decorations use the icon when laying
-    // out the title bar). Qt exposes it as a static method.
-    cxx_qt_lib::QGuiApplication::set_desktop_file_name(&QString::from(
-        "io.github.angeloorru.rusty-drive",
-    ));
+    // out the title bar). Qt exposes it as a static method. Only claim the
+    // entry when it can actually resolve this binary: GLib rejects desktop
+    // entries whose Exec program is not on PATH, and claiming one anyway
+    // makes Qt fail its portal registration with a confusing warning (dev
+    // builds run straight from target/).
+    if rusty_drive::xdg::desktop_entry_usable("io.github.angeloorru.rusty-drive", "rusty-drive") {
+        cxx_qt_lib::QGuiApplication::set_desktop_file_name(&QString::from(
+            "io.github.angeloorru.rusty-drive",
+        ));
+    }
     // Close-to-tray: Main.qml vetoes window closes and hides instead, so
     // the default quit-on-last-window-closed never fires.
     let mut engine = QQmlApplicationEngine::new();
