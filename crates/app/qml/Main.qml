@@ -181,7 +181,14 @@ ApplicationWindow {
         readonly property color selectionText: "#ffffff"
     }
 
-    onCurrentScreenChanged: setSourceByScreen()
+    onCurrentScreenChanged: {
+        // The profile popup belongs to the drive screen: signing out
+        // (or any other screen switch) must not leave it floating over
+        // the next screen.
+        if (window.currentScreen !== "drive" && profilePopup.opened)
+            profilePopup.close()
+        setSourceByScreen()
+    }
 
     onClosing: (close) => {
         if (!window.quitFlag) {
@@ -200,6 +207,10 @@ ApplicationWindow {
         window.appState = s
         if (s.screen && s.screen !== window.currentScreen)
             window.currentScreen = s.screen
+        // The profile popup only exists on the drive screen; close it
+        // on every state update that leaves it.
+        if (window.currentScreen !== "drive" && profilePopup.opened)
+            profilePopup.close()
         // Without a tray the window is the only way back in: keep it up.
         if (!controller.trayAvailable) {
             if (!window.visible) {
@@ -335,11 +346,12 @@ ApplicationWindow {
         id: profilePopup
         width: 280
         padding: 14
-        // Modal dims the window behind the popup so the panel reads as
-        // separate from the interface; a press on the dimmed background
-        // (including on the avatar itself) closes it.
-        modal: true
-        Overlay.modal: Rectangle {
+        // A dimming scrim behind the popup. Deliberately non-modal and
+        // visible only on the drive screen: if closing ever fails in
+        // some environment, the popup can neither block input nor show
+        // anything on other screens.
+        Overlay.modeless: Rectangle {
+            visible: window.currentScreen === "drive"
             color: Qt.rgba(0, 0, 0, 0.35)
         }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -383,6 +395,9 @@ ApplicationWindow {
         }
 
         contentItem: Column {
+            // The dropdown belongs to the drive screen only; never
+            // render its content anywhere else.
+            opacity: window.currentScreen === "drive" ? 1 : 0
             spacing: 6
 
             // Identity block (who is signed in); hidden until a fetch
@@ -542,7 +557,12 @@ ApplicationWindow {
             ThemeButton {
                 width: parent.width
                 text: qsTr("Sign out")
-                onClicked: controller.signOut()
+                onClicked: {
+                    // Close immediately, before the state round-trip,
+                    // so the dropdown never survives the screen switch.
+                    profilePopup.close()
+                    controller.signOut()
+                }
             }
         }
     }
