@@ -18,7 +18,7 @@ Item {
     property string cliStatusText: {
         if (root.ui.cli_checking) return qsTr("Checking version…")
         // Strip the semver build metadata: the footer only needs "0.9.0".
-        var v = (root.ui.cli_version || "").split("+")[0]
+        const v = (root.ui.cli_version || "").split("+")[0]
         if (root.ui.cli_freshness === "current") return qsTr("Up to date (%1)").arg(v)
         if (root.ui.cli_freshness === "outdated") return qsTr("Update available (%1)").arg(v)
         if (root.ui.cli_freshness === "newer") return qsTr("%1 (newer than tested)").arg(v)

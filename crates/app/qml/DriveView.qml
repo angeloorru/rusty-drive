@@ -35,7 +35,7 @@ Item {
     // "Syncing into: /home/..." path line; problem states show
     // "<state>: <path>" instead.
     property string pathLine: {
-        var local = root.sync.local_root || "?"
+        const local = root.sync.local_root || "?"
         if (root.isProblem)
             return qsTr("%1: %2").arg(root.statusWord).arg(local)
         return root.sync.settled
@@ -425,7 +425,7 @@ Item {
 
                         property var account: root.ui.account || {}
                         property real usedFraction: {
-                            var max = account.max_space || 0
+                            const max = account.max_space || 0
                             if (max <= 0)
                                 return 0
                             return Math.min(1, Math.max(0, account.used_space / max))

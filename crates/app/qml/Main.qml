@@ -41,10 +41,10 @@ ApplicationWindow {
         interval: 0
         repeat: false
         onTriggered: {
-            var allOk = true
-            var views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
-            for (var i = 0; i < views.length; i++) {
-                var obj = views[i].createObject(window, {})
+            let allOk = true
+            const views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
+            for (let i = 0; i < views.length; i++) {
+                const obj = views[i].createObject(window, {})
                 if (obj) {
                     obj.destroy()
                 } else {
@@ -59,7 +59,7 @@ ApplicationWindow {
                                 cli_version: "0.9.0", cli_tested: "0.9.0",
                                 cli_freshness: "current",
                                 sync: { status: "unconfigured" } }
-            var busyObj = loginComp.createObject(window, {})
+            const busyObj = loginComp.createObject(window, {})
             if (busyObj) {
                 busyObj.destroy()
             } else {
@@ -69,7 +69,7 @@ ApplicationWindow {
             // The status card variants exercise the state-derived
             // bindings (spinner, check, problem headings, path line)
             // plus the paused restore row and the autostart footer.
-            var driveStates = [
+            const driveStates = [
                 { status: "running", settled: true, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", last_result: "Up to date",
                   autostart: true },
@@ -81,9 +81,9 @@ ApplicationWindow {
                 { status: "offline", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", last_result: "Offline" }
             ]
-            for (var d = 0; d < driveStates.length; d++) {
+            for (let d = 0; d < driveStates.length; d++) {
                 window.appState = { sync: driveStates[d] }
-                var driveObj = driveComp.createObject(window, {})
+                const driveObj = driveComp.createObject(window, {})
                 if (driveObj) {
                     driveObj.destroy()
                 } else {
@@ -158,7 +158,7 @@ ApplicationWindow {
     }
 
     function updateState() {
-        var s = JSON.parse(controller.stateJson || '{}')
+        const s = JSON.parse(controller.stateJson || '{}')
         window.appState = s
         if (s.screen && s.screen !== window.currentScreen)
             window.currentScreen = s.screen
