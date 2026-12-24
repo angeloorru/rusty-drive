@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 use rusty_drive::service::account::{AccountUpdate, SessionSource, fetch_update};
 use rusty_drive::settings::AccountCache;
 use rusty_drive::uistate::AccountUi;
-use rusty_drive_core::secret::SessionData;
 use rusty_drive_core::SubprocessCli;
+use rusty_drive_core::secret::SessionData;
 
 /// Serializes env-mutating tests (env is process-global; never hold a
 /// std Mutex across await).
@@ -78,7 +78,12 @@ impl ScriptedSource {
 
 impl SessionSource for ScriptedSource {
     fn load(&self) -> impl std::future::Future<Output = Option<SessionData>> {
-        let next = self.queue.lock().expect("queue").pop_front().unwrap_or(None);
+        let next = self
+            .queue
+            .lock()
+            .expect("queue")
+            .pop_front()
+            .unwrap_or(None);
         async move { next }
     }
 }
@@ -114,7 +119,10 @@ async fn scripted_server(responses: Vec<(&'static str, String)>) -> String {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let mut buf = vec![0u8; 4096];
             let _ = stream.read(&mut buf).await.expect("read");
-            let response = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(response.as_bytes()).await.expect("write");
         }
     });
@@ -137,7 +145,13 @@ async fn fresh_fetch_produces_live_values() {
     let _lock = ENV_LOCK.lock().await;
     let _env = mock_env();
     let base = scripted_server(vec![("200 OK", VALID_BODY.into())]).await;
-    let update = fetch_update(&probe_cli(), &base, &ScriptedSource::new(vec![Some(session())]), None).await;
+    let update = fetch_update(
+        &probe_cli(),
+        &base,
+        &ScriptedSource::new(vec![Some(session())]),
+        None,
+    )
+    .await;
     let info = fresh_fields(&update).expect("fresh");
     assert_eq!(info.email, "me@proton.me");
     assert_eq!(info.plan, "Proton Unlimited");
@@ -183,7 +197,10 @@ async fn stale_session_probes_the_cli_and_retries() {
     // First request: 401 (stale token). After the CLI probe refreshes
     // the stored session, the retry succeeds.
     let base = scripted_server(vec![
-        ("401 Unauthorized", r#"{"Code":401,"Error":"unauthorized"}"#.into()),
+        (
+            "401 Unauthorized",
+            r#"{"Code":401,"Error":"unauthorized"}"#.into(),
+        ),
         ("200 OK", VALID_BODY.into()),
     ])
     .await;
@@ -203,7 +220,10 @@ async fn stale_session_with_failed_retry_falls_back_to_cache() {
     let _lock = ENV_LOCK.lock().await;
     let _env = mock_env();
     let base = scripted_server(vec![
-        ("401 Unauthorized", r#"{"Code":401,"Error":"unauthorized"}"#.into()),
+        (
+            "401 Unauthorized",
+            r#"{"Code":401,"Error":"unauthorized"}"#.into(),
+        ),
         ("500 Internal Server Error", "".into()),
     ])
     .await;

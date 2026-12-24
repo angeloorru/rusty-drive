@@ -22,7 +22,10 @@ async fn main() -> rusty_drive_core::Result<()> {
         "name:         {}",
         info.display_name.as_deref().unwrap_or("-")
     );
-    println!("storage:      {} / {} bytes", info.used_space, info.max_space);
+    println!(
+        "storage:      {} / {} bytes",
+        info.used_space, info.max_space
+    );
     println!("plan:         {}", info.plan);
     Ok(())
 }

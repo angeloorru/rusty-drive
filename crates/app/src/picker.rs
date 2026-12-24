@@ -26,6 +26,8 @@ pub enum PickKind {
     Folder,
     /// The official CLI binary (single-file mode).
     File,
+    /// The user's profile image (single image file).
+    Image,
 }
 
 impl PickKind {
@@ -35,6 +37,7 @@ impl PickKind {
         match self {
             Self::Folder => (true, "Choose sync folder"),
             Self::File => (false, "Choose the CLI binary"),
+            Self::Image => (false, "Choose profile image"),
         }
     }
 }
@@ -44,6 +47,7 @@ impl PickKind {
 /// choices" through a QFileDialog whose create-folder action is hidden by
 /// design, while its own dialog (which the choices option forces) keeps
 /// that action visible. An empty list adds no widgets to the dialog.
+/// Image picks send a `filters` list so the dialog offers PNG and JPEG.
 #[doc(hidden)]
 pub fn portal_open_options(kind: PickKind) -> HashMap<&'static str, Value<'static>> {
     let (directory, _) = kind.portal_options();
@@ -57,11 +61,34 @@ pub fn portal_open_options(kind: PickKind) -> HashMap<&'static str, Value<'stati
         // branch that hides it. The signature matches the pre-v4 form the
         // KDE backend still validates against; backends that expect the
         // newer form ignore a mismatching choices option rather than fail.
-        let choice = Signature::try_from("(ssa(ss)s)")
-            .expect("static portal choice signature parses");
+        let choice =
+            Signature::try_from("(ssa(ss)s)").expect("static portal choice signature parses");
         options.insert("choices", Value::Array(Array::new(&choice)));
     }
+    if kind == PickKind::Image {
+        // FileChooser `filters`: a(sa(us)) -- (label, [(type, pattern)]),
+        // type 0 = glob. zvariant derives the signature from these types.
+        let filters: Vec<(String, Vec<(u32, String)>)> = vec![(
+            "Images".to_string(),
+            vec![
+                (0u32, "*.png".to_string()),
+                (0u32, "*.jpg".to_string()),
+                (0u32, "*.jpeg".to_string()),
+            ],
+        )];
+        options.insert("filters", Value::from(filters));
+    }
     options
+}
+
+/// Drop optional portal options after a backend rejected them with
+/// `InvalidArgument`, so the caller can retry the `OpenFile` call without
+/// them. Returns true when anything was removed.
+#[doc(hidden)]
+pub fn strip_rejected_options(options: &mut HashMap<&'static str, Value<'static>>) -> bool {
+    let had_choices = options.remove("choices").is_some();
+    let had_filters = options.remove("filters").is_some();
+    had_choices || had_filters
 }
 
 /// Open the OS picker for `kind` on a background thread and send the
@@ -104,14 +131,14 @@ async fn portal_pick(kind: PickKind) -> PickerResult {
     let mut options = portal_open_options(kind);
     let handle = match open_file(&chooser, title, &options).await {
         Ok(handle) => handle,
-        // Backends disagree about the choices signature, and a rejecting
-        // backend fails the whole call, so retry without choices: the
-        // picker must open even if the create-folder action is lost.
-        Err(e)
-            if kind == PickKind::Folder
-                && e.to_string().contains("InvalidArgument") =>
-        {
-            options.remove("choices");
+        // Backends disagree about the optional option signatures (folder
+        // `choices`, image `filters`), and a rejecting backend fails the
+        // whole call, so retry without them: the picker must open even if
+        // the create-folder action or the image filters are lost.
+        Err(e) if e.to_string().contains("InvalidArgument") => {
+            if !strip_rejected_options(&mut options) {
+                return Err(format!("cannot open the system picker: {e}"));
+            }
             open_file(&chooser, title, &options)
                 .await
                 .map_err(|e| format!("cannot open the system picker: {e}"))?

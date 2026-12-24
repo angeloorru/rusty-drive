@@ -48,6 +48,15 @@ Item {
         && (root.sync.status === "running" || root.sync.status === "syncing")
     property bool showCheck: !root.isProblem && root.sync.settled
 
+    // The avatar was clicked: Main.qml opens the window-level profile
+    // popup. Popups cannot live inside this view (a Qt 6.10 regression
+    // hangs open() for popups created inside Loader-loaded items), so
+    // the popup is owned by the window and this view only signals.
+    signal accountRequested()
+    // Exposed for Main.qml to position the popup against: ids are not
+    // reachable from outside the component.
+    property alias avatarCircle: avatar
+
     // The OS folder picker (freedesktop portal) returns through the
     // controller; copy the picked folder into the form.
     Connections {
@@ -406,103 +415,20 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
-                    // Account dashboard: who is signed in, the plan, and
-                    // the cloud storage usage. Hidden when no data is
-                    // available (no keyring session, or the fetch never
-                    // succeeded).
-                    Rectangle {
-                        id: accountPanel
-                        visible: !!root.ui.account
-                        width: parent.width
-                        // Rectangles contribute nothing to the parent
-                        // Column's implicit height, so size it from the
-                        // content like the status card does.
-                        height: accountColumn.implicitHeight + 28
-                        radius: 8
-                        color: theme.hoverBg
-                        border.color: theme.border
-                        border.width: 1
-
-                        property var account: root.ui.account || {}
-                        property real usedFraction: {
-                            const max = account.max_space || 0
-                            if (max <= 0)
-                                return 0
-                            return Math.min(1, Math.max(0, account.used_space / max))
-                        }
-                        function gib(bytes) {
-                            return (bytes / 1073741824).toFixed(1) + " GiB"
-                        }
-
-                        Column {
-                            id: accountColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-
-                            SelectableText {
-                                theme: root.theme
-                                width: parent.width
-                                font.bold: true
-                                color: theme.text
-                                text: accountPanel.account.display_name
-                                    ? qsTr("%1 · %2").arg(accountPanel.account.display_name).arg(accountPanel.account.email)
-                                    : accountPanel.account.email || ""
-                            }
-                            SelectableText {
-                                theme: root.theme
-                                width: parent.width
-                                color: theme.muted
-                                font.pixelSize: 12
-                                text: accountPanel.account.plan || ""
-                            }
-                            SelectableText {
-                                theme: root.theme
-                                width: parent.width
-                                color: theme.muted
-                                font.pixelSize: 12
-                                text: qsTr("%1 of %2 used").arg(accountPanel.gib(accountPanel.account.used_space || 0)).arg(accountPanel.gib(accountPanel.account.max_space || 0))
-                            }
-                            // Storage usage bar.
-                            Rectangle {
-                                id: storageBar
-                                width: parent.width
-                                height: 8
-                                radius: 4
-                                color: theme.border
-                                Rectangle {
-                                    height: parent.height
-                                    width: storageBar.width * accountPanel.usedFraction
-                                    radius: 4
-                                    color: theme.accent
-                                }
-                            }
-                            SelectableText {
-                                theme: root.theme
-                                visible: !!accountPanel.account.stale
-                                width: parent.width
-                                color: theme.warn
-                                font.pixelSize: 12
-                                text: qsTr("Last known values, updated %1").arg(Qt.formatDateTime(new Date((accountPanel.account.updated_at || 0) * 1000), "hh:mm"))
-                            }
-                        }
-                    }
-
                     // Local folder scanned empty: ask the user before deleting
                     // anything in the cloud.
                     Row {
                         visible: root.sync.status === "paused" && !!root.sync.emptied
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width
                         spacing: 8
-                        Button {
+                        ThemeButton {
+                            primary: true
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("Restore from cloud")
-                            highlighted: true
                             onClicked: root.appController.restoreFromCloud()
                         }
-                        Button {
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("I deleted everything")
                             onClicked: root.appController.confirmLocalDeletion()
                         }
@@ -529,7 +455,7 @@ Item {
                                     ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                                     : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
                             }
-                            Button {
+                            ThemeButton {
                                 visible: root.ui.cli_freshness === "outdated"
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: qsTr("Open download page")
@@ -537,25 +463,29 @@ Item {
                             }
                         }
                     }
-                    // Compact action rows: Sync now is the one primary,
-                    // everything else stays a standard secondary button.
+                    // Action rows: each row spans the card and its buttons
+                    // share it equally, so all four actions read as one
+                    // uniform block. Sync now is the one primary.
                     Row {
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width
                         spacing: 8
-                        Button {
+                        ThemeButton {
+                            primary: true
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("Sync now")
-                            highlighted: true
                             onClicked: root.appController.syncNow()
                         }
-                        Button {
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("Open folder")
                             onClicked: root.appController.openLocalFolder()
                         }
                     }
                     Row {
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width
                         spacing: 8
-                        Button {
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("Change sync folder")
                             onClicked: {
                                 root.appController.clearError()
@@ -564,40 +494,75 @@ Item {
                                 root.changePanelVisible = true
                             }
                         }
-                        Button {
-                            text: qsTr("Sign out")
-                            onClicked: root.appController.signOut()
-                        }
-                        Button {
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
                             text: qsTr("Quit")
                             onClicked: root.appController.requestQuit()
                         }
                     }
-
-                    // Footer: the start-at-login setting, small and muted.
-                    Rectangle {
-                        width: parent.width
-                        height: 1
-                        color: theme.border
-                    }
-                    CheckBox {
-                        text: qsTr("Start at login")
-                        checked: !!root.sync.autostart
-                        font.pixelSize: 12
-                        // Clicking to check the box focuses the control,
-                        // and the Plasma style then draws its focus ring
-                        // around the label, which reads as an underline.
-                        // This is a pointer-only footer setting, so drop
-                        // focus (and with it the ring).
-                        focusPolicy: Qt.NoFocus
-                        // Only the label is muted; the indicator keeps
-                        // the regular palette colors (Fusion reads the
-                        // label from palette.windowText).
-                        palette.windowText: theme.muted
-                        onToggled: root.appController.setAutostart(checked)
-                    }
                 }
+
             }
+        }
+
+        // Profile circle in the window's top right corner: the account
+        // details, start-at-login setting, profile image picker, and
+        // sign-out live behind it.
+        Rectangle {
+            id: avatar
+            width: 44
+            height: 44
+            radius: 22
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 20
+            anchors.rightMargin: 20
+            color: theme.accentBg
+            border.width: 1
+            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+            clip: true
+
+            // Silhouette placeholder: head circle + shoulders, sized to
+            // stay fully inside the circle.
+            Rectangle {
+                visible: !avatarImage.visible
+                width: 12
+                height: 12
+                radius: 6
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 9
+                color: theme.accent
+            }
+            Rectangle {
+                visible: !avatarImage.visible
+                width: 24
+                height: 12
+                radius: 6
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 24
+                color: theme.accent
+            }
+            // The picked image once it loads; until then (and on
+            // a broken file) the placeholder shows.
+            Image {
+                id: avatarImage
+                anchors.fill: parent
+                fillMode: Image.PreserveAspectCrop
+                source: root.ui.profile_image
+                    ? Qt.resolvedUrl(root.ui.profile_image) : ""
+                visible: status === Image.Ready
+            }
+
+            MouseArea {
+                id: avatarMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.accountRequested()
+            }
+            ToolTip.text: qsTr("Account")
+            ToolTip.visible: avatarMouse.hovered
+            ToolTip.delay: 500
         }
     }
 

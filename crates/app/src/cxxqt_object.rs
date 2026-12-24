@@ -107,6 +107,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "browseCliBinary"]
         fn browse_cli_binary(self: Pin<&mut AppController>);
+        /// Open the OS image picker to choose a profile image (avatar).
+        #[qinvokable]
+        #[cxx_name = "browseProfileImage"]
+        fn browse_profile_image(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "syncNow"]
@@ -350,6 +354,12 @@ impl qobject::AppController {
                         .service
                         .send(Command::SetCliPath(path));
                 }
+                Some(crate::picker::PickKind::Image) => {
+                    self.as_mut()
+                        .rust_mut()
+                        .service
+                        .send(Command::SetProfileImage(path));
+                }
                 _ => {
                     self.as_mut()
                         .set_picked_folder(cxx_qt_lib::QString::from(&path));
@@ -500,6 +510,12 @@ impl qobject::AppController {
     /// flow the old Qt file dialog had).
     pub fn browse_cli_binary(mut self: Pin<&mut Self>) {
         self.as_mut().open_picker(crate::picker::PickKind::File);
+    }
+
+    /// Open the OS image picker for the profile avatar; the picked path is
+    /// sent as `SetProfileImage`.
+    pub fn browse_profile_image(mut self: Pin<&mut Self>) {
+        self.as_mut().open_picker(crate::picker::PickKind::Image);
     }
 
     /// Shared picker launcher: one dialog at a time; the drained outcome

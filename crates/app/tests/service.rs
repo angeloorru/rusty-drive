@@ -399,6 +399,7 @@ async fn initialize_reaches_drive_with_mock_cli() {
         local_root: Some(temp.path().join("root").display().to_string()),
         remote_root: Some("/my-files".into()),
         account_cache: None,
+        profile_image: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
@@ -588,6 +589,7 @@ async fn begin_login_and_login_task_reach_drive() {
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
         account_cache: None,
+        profile_image: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("autostart")).unwrap();
@@ -1934,6 +1936,7 @@ async fn succeeded_login_without_cli_sets_error() {
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
         account_cache: None,
+        profile_image: None,
     })
     .unwrap();
     let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
@@ -2103,6 +2106,7 @@ async fn cli_missing_update_relocates_to_new_binary() {
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
         account_cache: None,
+        profile_image: None,
     })
     .unwrap();
     // The service currently runs script A; RD_CLI_PATH now points at B.
@@ -2492,15 +2496,13 @@ async fn logout_clears_the_account_cache() {
                 updated_at: None,
             },
         }),
+        profile_image: None,
     })
     .unwrap();
     let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
     service.logout().await;
     let settings = rusty_drive::settings::load();
-    assert!(
-        settings.account_cache.is_none(),
-        "cache cleared on logout"
-    );
+    assert!(settings.account_cache.is_none(), "cache cleared on logout");
 }
 
 #[tokio::test]
@@ -2527,4 +2529,235 @@ async fn account_update_clears_the_in_flight_guard() {
         .apply_internal(Internal::Account(AccountUpdate::None))
         .await;
     assert!(!service.account_inflight, "update clears the guard");
+}
+
+/// Valid PNG bytes for the profile-image tests.
+const PROFILE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+fn profile_png_at(dir: &std::path::Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, PROFILE_PNG).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn set_profile_image_installs_persists_and_publishes() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(src.display().to_string()))
+        .await;
+
+    let installed = temp.path().join("rusty-drive/avatar.png");
+    assert_eq!(std::fs::read(&installed).unwrap(), PROFILE_PNG);
+    let state = last_state(&evt_rx);
+    assert_eq!(
+        state.profile_image.as_deref(),
+        Some(installed.display().to_string().as_str())
+    );
+    let settings = rusty_drive::settings::load();
+    assert_eq!(settings.profile_image, state.profile_image);
+}
+
+#[tokio::test]
+async fn set_profile_image_accepts_file_urls() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(format!(
+            "file://{}",
+            src.display()
+        )))
+        .await;
+
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .profile_image
+            .as_deref()
+            .unwrap()
+            .ends_with("avatar.png")
+    );
+    assert!(state.error.is_none());
+}
+
+#[tokio::test]
+async fn set_profile_image_replaces_a_previous_avatar() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let png = profile_png_at(temp.path(), "pic.png");
+    let jpg = temp.path().join("pic.jpg");
+    std::fs::write(&jpg, b"\xff\xd8\xffrest").unwrap();
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(png.display().to_string()))
+        .await;
+    service
+        .handle(Command::SetProfileImage(jpg.display().to_string()))
+        .await;
+
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .profile_image
+            .as_deref()
+            .unwrap()
+            .ends_with("avatar.jpg")
+    );
+    assert!(!temp.path().join("rusty-drive/avatar.png").exists());
+}
+
+#[tokio::test]
+async fn set_profile_image_rejects_invalid_picks_without_clobbering() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(src.display().to_string()))
+        .await;
+    let installed = temp.path().join("rusty-drive/avatar.png");
+
+    // Wrong extension, then right extension with wrong magic: both must
+    // fail and keep the installed avatar.
+    let gif = temp.path().join("pic.gif");
+    std::fs::write(&gif, b"GIF89a").unwrap();
+    service
+        .handle(Command::SetProfileImage(gif.display().to_string()))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(state.error.as_deref().unwrap().contains("PNG or JPEG"));
+    assert_eq!(
+        state.profile_image.as_deref(),
+        Some(installed.display().to_string().as_str())
+    );
+
+    let fake = temp.path().join("fake.png");
+    std::fs::write(&fake, b"hello world").unwrap();
+    service
+        .handle(Command::SetProfileImage(fake.display().to_string()))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(state.error.as_deref().unwrap().contains("not a PNG"));
+    assert!(installed.exists());
+    let settings = rusty_drive::settings::load();
+    assert_eq!(
+        settings.profile_image.as_deref(),
+        Some(installed.display().to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn set_profile_image_save_failure_surfaces_error() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+    // A directory squatting on the config path: the atomic rename fails.
+    std::fs::create_dir_all(temp.path().join("rusty-drive/config.json")).unwrap();
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(src.display().to_string()))
+        .await;
+
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Cannot save settings")
+    );
+    assert!(state.profile_image.is_none());
+    assert!(service.settings.profile_image.is_none());
+}
+
+#[tokio::test]
+async fn profile_image_is_stamped_on_every_publish_and_survives_logout() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+    let avatar = std::path::absolute(temp.path().join("rusty-drive/avatar.png")).unwrap();
+    rusty_drive::settings::save(&Settings {
+        cli_path: None,
+        local_root: None,
+        remote_root: None,
+        account_cache: None,
+        profile_image: Some(avatar.display().to_string()),
+    })
+    .unwrap();
+    let _ = src;
+
+    let (mut service, evt_rx) = service(&env);
+    // Even a plain publish of the default (Loading) state carries the
+    // avatar stamped from the settings.
+    service.publish_current();
+    let state = last_state(&evt_rx);
+    assert_eq!(
+        state.profile_image.as_deref(),
+        Some(avatar.to_str().unwrap())
+    );
+
+    // Logout rebuilds the state from scratch; the local avatar must stay.
+    service.state.screen = Screen::Drive;
+    service.logout().await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.screen, Screen::Login);
+    assert_eq!(
+        state.profile_image.as_deref(),
+        Some(avatar.to_str().unwrap())
+    );
+    assert_eq!(
+        rusty_drive::settings::load().profile_image.as_deref(),
+        Some(avatar.to_str().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn account_update_keeps_profile_image() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+    let avatar = std::path::absolute(temp.path().join("rusty-drive/avatar.png")).unwrap();
+    rusty_drive::settings::save(&Settings {
+        cli_path: None,
+        local_root: None,
+        remote_root: None,
+        account_cache: None,
+        profile_image: Some(avatar.display().to_string()),
+    })
+    .unwrap();
+    let _ = src;
+
+    let (mut service, evt_rx) = fresh_service(&env);
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Fresh(account_info())))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(state.account.is_some());
+    assert_eq!(
+        state.profile_image.as_deref(),
+        Some(avatar.to_str().unwrap())
+    );
+    let settings = rusty_drive::settings::load();
+    assert!(settings.account_cache.is_some());
+    assert_eq!(
+        settings.profile_image.as_deref(),
+        Some(avatar.to_str().unwrap())
+    );
 }

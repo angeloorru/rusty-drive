@@ -44,12 +44,17 @@ fn save_and_load_roundtrip() {
         local_root: Some("/home/user/drive".into()),
         remote_root: Some("/my-files".into()),
         account_cache: None,
+        profile_image: Some("/home/user/.config/rusty-drive/avatar.png".into()),
     })
     .unwrap();
     let loaded = settings::load();
     assert_eq!(loaded.cli_path.as_deref(), Some("/usr/bin/proton-drive"));
     assert_eq!(loaded.local_root.as_deref(), Some("/home/user/drive"));
     assert_eq!(loaded.remote_root.as_deref(), Some("/my-files"));
+    assert_eq!(
+        loaded.profile_image.as_deref(),
+        Some("/home/user/.config/rusty-drive/avatar.png")
+    );
 }
 
 #[test]
@@ -61,6 +66,7 @@ fn load_without_file_returns_defaults() {
     assert!(loaded.cli_path.is_none());
     assert!(loaded.local_root.is_none());
     assert!(loaded.remote_root.is_none());
+    assert!(loaded.profile_image.is_none());
 }
 
 #[test]

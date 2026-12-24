@@ -60,7 +60,10 @@ pub struct KeyringSource;
 
 impl SessionSource for KeyringSource {
     async fn load(&self) -> Option<SessionData> {
-        rusty_drive_core::secret::load_session().await.ok().flatten()
+        rusty_drive_core::secret::load_session()
+            .await
+            .ok()
+            .flatten()
     }
 }
 

@@ -169,6 +169,10 @@ pub struct UiState {
     /// or the fetch never succeeded).
     #[serde(default)]
     pub account: Option<AccountUi>,
+    /// Absolute path of the local profile image (avatar); None shows the
+    /// silhouette fallback.
+    #[serde(default)]
+    pub profile_image: Option<String>,
 }
 
 impl From<rusty_drive_core::AccountInfo> for AccountUi {

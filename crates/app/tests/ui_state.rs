@@ -20,6 +20,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         sync: None,
         pair_busy: false,
         account: None,
+        profile_image: Some("/home/me/.config/rusty-drive/avatar.png".into()),
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
@@ -31,11 +32,16 @@ fn ui_state_roundtrips_and_uses_snake_case() {
     );
     assert!(json.contains("\"pair_busy\":false"), "json: {json}");
     assert!(json.contains("\"cli_checking\":true"), "json: {json}");
+    assert!(
+        json.contains("\"profile_image\":\"/home/me/.config/rusty-drive/avatar.png\""),
+        "json: {json}"
+    );
     let parsed: UiState = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.screen, Screen::Login);
     assert_eq!(parsed.error.as_deref(), Some("boom"));
     assert!(parsed.busy);
     assert!(parsed.cli_checking);
+    assert_eq!(parsed.profile_image, state.profile_image);
     assert_eq!(
         parsed.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Outdated)
@@ -77,7 +83,10 @@ fn account_roundtrips_in_ui_state() {
     let json = state.to_json();
     assert!(json.contains("\"email\":\"me@proton.me\""), "json: {json}");
     assert!(json.contains("\"used_space\":100"), "json: {json}");
-    assert!(json.contains("\"plan\":\"Proton Unlimited\""), "json: {json}");
+    assert!(
+        json.contains("\"plan\":\"Proton Unlimited\""),
+        "json: {json}"
+    );
     assert!(json.contains("\"stale\":false"), "json: {json}");
     assert!(json.contains("\"updated_at\":1700000000"), "json: {json}");
     let parsed: UiState = serde_json::from_str(&json).unwrap();
@@ -237,6 +246,7 @@ fn paused_and_new_fields_serialize_and_deserialize_defaults() {
     assert_eq!(parsed.screen, Screen::Drive);
     assert!(!parsed.pair_busy);
     assert!(!parsed.sync.unwrap().emptied);
+    assert!(parsed.profile_image.is_none());
 }
 
 #[test]
@@ -272,6 +282,7 @@ fn settings_roundtrip_persists_to_config_dir() {
         local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
         account_cache: None,
+        profile_image: None,
     };
     rusty_drive::settings::save(&settings).unwrap();
     let loaded = rusty_drive::settings::load();

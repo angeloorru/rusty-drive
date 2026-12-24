@@ -41,7 +41,7 @@ ApplicationWindow {
         interval: 0
         repeat: false
         onTriggered: {
-            let allOk = true
+            window.smokeAllOk = true
             const views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
             for (let i = 0; i < views.length; i++) {
                 const obj = views[i].createObject(window, {})
@@ -49,7 +49,7 @@ ApplicationWindow {
                     obj.destroy()
                 } else {
                     console.error("views smoke: component " + i + " failed to create")
-                    allOk = false
+                    window.smokeAllOk = false
                 }
             }
             // The busy + error variant exercises the waiting panel,
@@ -64,11 +64,11 @@ ApplicationWindow {
                 busyObj.destroy()
             } else {
                 console.error("views smoke: busy login view failed to create")
-                allOk = false
+                window.smokeAllOk = false
             }
             // The status card variants exercise the state-derived
             // bindings (spinner, check, problem headings, path line)
-            // plus the paused restore row and the autostart footer.
+            // plus the paused restore row and the profile popup.
             const driveStates = [
                 { status: "running", settled: true, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", last_result: "Up to date",
@@ -82,18 +82,38 @@ ApplicationWindow {
                   remote_root: "/my-files", last_result: "Offline" }
             ]
             for (let d = 0; d < driveStates.length; d++) {
-                window.appState = { sync: driveStates[d] }
+                // The first state also carries account data and a profile
+                // image path so the avatar circle and the popup contents
+                // get exercised; the rest stay account-less (the popup
+                // must tolerate a missing account).
+                window.appState = d === 0 ? window.smokeAccountState
+                                          : { sync: driveStates[d] }
                 const driveObj = driveComp.createObject(window, {})
                 if (driveObj) {
                     driveObj.destroy()
                 } else {
                     console.error("views smoke: drive state " + d + " failed to create")
-                    allOk = false
+                    window.smokeAllOk = false
                 }
             }
+            smokePopupCheck.start()
+        }
+    }
+
+    // Opens and closes the profile popup against the account-carrying
+    // state, then finishes the smoke run. Runs on a delay instead of the
+    // zero timer: opening during startup's first frames hangs on Qt 6.10.
+    Timer {
+        id: smokePopupCheck
+        interval: 500
+        repeat: false
+        onTriggered: {
+            window.appState = window.smokeAccountState
+            profilePopup.open()
+            profilePopup.close()
             window.appState = {}
-            console.log(allOk ? "views smoke OK" : "views smoke FAILED")
-            Qt.exit(allOk ? 0 : 1)
+            console.log(window.smokeAllOk ? "views smoke OK" : "views smoke FAILED")
+            Qt.exit(window.smokeAllOk ? 0 : 1)
         }
     }
 
@@ -113,6 +133,18 @@ ApplicationWindow {
     // Close-to-tray: closing hides; only an explicit quit really quits.
     property bool quitFlag: false
     property bool syncHideDone: false
+    // Smoke-test bookkeeping: verdict and the account-carrying drive
+    // state for the popup check.
+    property bool smokeAllOk: true
+    property var smokeAccountState: ({
+        sync: { status: "running", settled: true, local_root: "/home/ao/Drive",
+                remote_root: "/my-files", last_result: "Up to date",
+                autostart: true },
+        account: { display_name: "Ao", email: "ao@proton.me",
+                   plan: "Proton Free", used_space: 1288490189,
+                   max_space: 5368709120, stale: false, updated_at: 0 },
+        profile_image: ""
+    })
     // Parsed state shared with the child views, parsed once per update.
     property var appState: ({})
 
@@ -127,6 +159,12 @@ ApplicationWindow {
         readonly property color card: window.palette.base
         readonly property color border: Qt.rgba(window.palette.mid.r, window.palette.mid.g,
                                                 window.palette.mid.b, 0.4)
+        // Borders on controls and popup separators: palette.mid is too
+        // bright on dark backgrounds (reads as a white line), so dark
+        // mode gets a mid-gray instead.
+        readonly property color controlBorder: dark
+            ? Qt.rgba(muted.r, muted.g, muted.b, 0.6)
+            : border
         readonly property color error: dark ? "#f2b8b5" : "#b3261e"
         readonly property color ok: dark ? "#a5d6a7" : "#1e7d32"
         readonly property color warn: dark ? "#e6c35c" : "#8a6d00"
@@ -276,6 +314,209 @@ ApplicationWindow {
             appController: controller
             appState: window.appState
             theme: window.theme
+            onAccountRequested: profilePopup.open()
+        }
+    }
+
+    // Profile popup, opened by the avatar circle in the drive view.
+    // Lives at window level on purpose: a Qt 6.10 regression hangs
+    // Popup.open() for popups created inside Loader-loaded items, so it
+    // cannot be declared in DriveView (which the screen Loader creates).
+    Popup {
+        id: profilePopup
+        width: 280
+        padding: 14
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        // Who is signed in; helpers moved here from the old account
+        // panel in the status card.
+        property var account: window.appState.account || {}
+        property real usedFraction: {
+            const max = account.max_space || 0
+            if (max <= 0)
+                return 0
+            return Math.min(1, Math.max(0, account.used_space / max))
+        }
+        function gib(bytes) {
+            return (bytes / 1073741824).toFixed(1) + " GiB"
+        }
+
+        // Bound to the avatar's geometry (below it, right-aligned) so
+        // the position is always correct when the popup shows. The
+        // avatar lives in the Loader-loaded DriveView; fall back to the
+        // window's top-right corner when it is not there (smoke runs).
+        x: {
+            const view = screenLoader.item
+            if (view && view.avatarCircle)
+                return view.avatarCircle.mapToItem(window.contentItem, 0, view.avatarCircle.height).x
+                    + view.avatarCircle.width - profilePopup.width
+            return window.width - profilePopup.width - 12
+        }
+        y: {
+            const view = screenLoader.item
+            if (view && view.avatarCircle)
+                return view.avatarCircle.mapToItem(window.contentItem, 0, view.avatarCircle.height).y + 8
+            return 12
+        }
+
+        background: Rectangle {
+            radius: 8
+            color: window.theme.card
+            border.color: window.theme.border
+            border.width: 1
+        }
+
+        contentItem: Column {
+            spacing: 6
+
+            // Identity block (who is signed in); hidden until a fetch
+            // succeeds. Plain Text instead of SelectableText: the
+            // selection overlay would swallow clicks inside the popup.
+            Column {
+                visible: !!window.appState.account
+                width: parent.width
+                spacing: 6
+                Text {
+                    width: parent.width
+                    text: profilePopup.account.display_name
+                        || profilePopup.account.email || ""
+                    visible: text.length > 0
+                    font.pixelSize: 14
+                    font.bold: true
+                    color: window.theme.text
+                    wrapMode: Text.WordWrap
+                }
+                Text {
+                    width: parent.width
+                    visible: !!profilePopup.account.display_name
+                        && !!profilePopup.account.email
+                    text: profilePopup.account.email || ""
+                    font.pixelSize: 12
+                    color: window.theme.muted
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            // Separator line with breathing room below it.
+            Item {
+                visible: !!window.appState.account
+                width: parent.width
+                height: 7
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: window.theme.controlBorder
+                }
+            }
+
+            // Plan and storage usage, grouped under the identity.
+            Column {
+                visible: !!window.appState.account
+                width: parent.width
+                spacing: 6
+                Text {
+                    width: parent.width
+                    visible: (profilePopup.account.plan || "").length > 0
+                    text: profilePopup.account.plan || ""
+                    font.pixelSize: 12
+                    color: window.theme.muted
+                }
+                Text {
+                    width: parent.width
+                    text: qsTr("%1 of %2 used")
+                        .arg(profilePopup.gib(profilePopup.account.used_space || 0))
+                        .arg(profilePopup.gib(profilePopup.account.max_space || 0))
+                    font.pixelSize: 12
+                    color: window.theme.muted
+                }
+                // Storage usage bar.
+                Rectangle {
+                    width: parent.width
+                    height: 8
+                    radius: 4
+                    color: window.theme.controlBorder
+                    Rectangle {
+                        height: parent.height
+                        width: parent.width * profilePopup.usedFraction
+                        radius: 4
+                        color: window.theme.accent
+                    }
+                }
+                Text {
+                    width: parent.width
+                    visible: !!profilePopup.account.stale
+                    text: qsTr("Last known values, updated %1").arg(Qt.formatDateTime(new Date((profilePopup.account.updated_at || 0) * 1000), "hh:mm"))
+                    font.pixelSize: 12
+                    color: window.theme.warn
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            // Separator line with breathing room below it.
+            Item {
+                visible: !!window.appState.account
+                width: parent.width
+                height: 7
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: window.theme.controlBorder
+                }
+            }
+
+            // Portal failures land in pickerError (the pair forms show it
+            // too); surface it here so a failed pick is not invisible
+            // from the status view.
+            Text {
+                width: parent.width
+                visible: controller.pickerError.length > 0
+                text: controller.pickerError
+                font.pixelSize: 12
+                color: window.theme.error
+                wrapMode: Text.WordWrap
+            }
+
+            ThemeCheckBox {
+                text: qsTr("Start at login")
+                checked: !!(window.appState.sync && window.appState.sync.autostart)
+                font.pixelSize: 12
+                onToggled: controller.setAutostart(checked)
+            }
+
+            // The image picker is its own preference, separate from the
+            // autostart toggle. Separator line with breathing room below.
+            Item {
+                width: parent.width
+                height: 7
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: window.theme.controlBorder
+                }
+            }
+            ThemeButton {
+                width: parent.width
+                text: qsTr("Add profile image")
+                enabled: !controller.pickerOpen
+                onClicked: controller.browseProfileImage()
+            }
+
+            // Sign out is its own group: an account action, not a
+            // preference. Separator line with breathing room below it.
+            Item {
+                width: parent.width
+                height: 7
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: window.theme.controlBorder
+                }
+            }
+            ThemeButton {
+                width: parent.width
+                text: qsTr("Sign out")
+                onClicked: controller.signOut()
+            }
         }
     }
 }

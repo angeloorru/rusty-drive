@@ -15,12 +15,9 @@ sync engine, the tray indicator, and the GUI.
 
 ## Screenshots
 
-The sign-in view: the whole login flow is handled by the official
-command-line client (browser-based sign-in, session stored in the
-system keyring).
+![CLI view](resources/screenshots/cli-view.png)
 
 ![Sign-in view](resources/screenshots/sign-in.png)
-![CLI view](resources/screenshots/cli-view.png)
 
 ## Features
 
@@ -146,8 +143,9 @@ RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --n
 
 | Path | What it is |
 |---|---|
-| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root |
-| `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the status view |
+| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root, profile image path |
+| `~/.config/rusty-drive/avatar.png` (or `.jpg`) | Profile image picked with "Add profile image" in the account popup |
+| `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the account popup |
 | `~/.local/state/rusty-drive/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
 | `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
 | `~/.local/state/rusty-drive/pairs/<hash>/quarantine/` | Fallback trash, used only when the system (XDG) trash is unavailable |

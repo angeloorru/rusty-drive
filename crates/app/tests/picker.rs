@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use rusty_drive::picker::{PickKind, first_uri, portal_open_options};
+use rusty_drive::picker::{PickKind, first_uri, portal_open_options, strip_rejected_options};
 use rusty_drive::url::file_url_to_path;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -37,6 +37,62 @@ fn folder_picks_send_a_typed_empty_choices_list() {
 fn file_picks_do_not_send_choices() {
     let options = portal_open_options(PickKind::File);
     assert!(!options.contains_key("choices"));
+}
+
+#[test]
+fn image_picks_are_single_file_mode() {
+    let (directory, title) = PickKind::Image.portal_options();
+    assert!(!directory);
+    assert_eq!(title, "Choose profile image");
+}
+
+#[test]
+fn image_picks_send_typed_filters() {
+    let options = portal_open_options(PickKind::Image);
+    assert!(!options.contains_key("choices"));
+    let filters = options.get("filters").expect("image picks send filters");
+    assert_eq!(filters.value_signature().to_string(), "a(sa(us))");
+    let parsed: Vec<(String, Vec<(u32, String)>)> = filters
+        .try_clone()
+        .expect("static value clones")
+        .try_into()
+        .expect("filters decode");
+    assert_eq!(
+        parsed,
+        vec![(
+            "Images".to_string(),
+            vec![
+                (0u32, "*.png".to_string()),
+                (0u32, "*.jpg".to_string()),
+                (0u32, "*.jpeg".to_string()),
+            ],
+        )]
+    );
+}
+
+#[test]
+fn folder_and_file_picks_do_not_send_filters() {
+    for kind in [PickKind::Folder, PickKind::File] {
+        let options = portal_open_options(kind);
+        assert!(!options.contains_key("filters"));
+    }
+}
+
+#[test]
+fn invalid_argument_retry_strips_optional_options() {
+    let mut folder = portal_open_options(PickKind::Folder);
+    assert!(strip_rejected_options(&mut folder));
+    assert!(!folder.contains_key("choices"));
+    assert_eq!(folder["directory"], Value::from(true));
+    assert!(!strip_rejected_options(&mut folder));
+
+    let mut image = portal_open_options(PickKind::Image);
+    assert!(strip_rejected_options(&mut image));
+    assert!(!image.contains_key("filters"));
+    assert!(!strip_rejected_options(&mut image));
+
+    let mut file = portal_open_options(PickKind::File);
+    assert!(!strip_rejected_options(&mut file));
 }
 
 /// Build a portal results map with an optional `uris` string array.

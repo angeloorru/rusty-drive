@@ -7,10 +7,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use rusty_drive_core::AccountInfo;
 use rusty_drive_core::account::{fetch_account_info, plan_label};
 use rusty_drive_core::errors::Error;
 use rusty_drive_core::secret::{SessionData, parse_session};
-use rusty_drive_core::AccountInfo;
 
 fn session() -> SessionData {
     SessionData {
@@ -65,10 +65,7 @@ fn rejects_malformed_or_incomplete_blobs() {
 
 /// Minimal single-request server: replies with `status`, `body`, and
 /// records the request line and headers for assertions.
-async fn serve_once(
-    status: &'static str,
-    body: String,
-) -> (String, mpsc::Receiver<String>) {
+async fn serve_once(status: &'static str, body: String) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let (tx, rx) = mpsc::channel();
@@ -78,7 +75,10 @@ async fn serve_once(
         let n = stream.read(&mut buf).await.expect("read");
         tx.send(String::from_utf8_lossy(&buf[..n]).into_owned())
             .expect("send");
-        let response = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
         stream.write_all(response.as_bytes()).await.expect("write");
     });
     (format!("http://{addr}"), rx)
@@ -108,9 +108,15 @@ async fn fetches_account_info() {
     // The request carries the session identity; the body must not leak
     // anything beyond the headers the API expects.
     let request = rx.recv_timeout(Duration::from_secs(2)).expect("request");
-    assert!(request.starts_with("GET /core/v4/users "), "line: {request}");
+    assert!(
+        request.starts_with("GET /core/v4/users "),
+        "line: {request}"
+    );
     assert!(request.contains("x-pm-uid: uid-1"), "line: {request}");
-    assert!(request.contains("authorization: Bearer at-1"), "line: {request}");
+    assert!(
+        request.contains("authorization: Bearer at-1"),
+        "line: {request}"
+    );
     assert!(
         request.to_lowercase().contains("x-pm-appversion:"),
         "line: {request}"

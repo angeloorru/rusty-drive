@@ -40,6 +40,8 @@ pub enum Command {
     CancelLogin,
     Logout,
     SetCliPath(String),
+    /// Install a picked profile image and record it in the settings.
+    SetProfileImage(String),
     /// Configure (or reconfigure) the local <-> remote sync pair.
     SetPair {
         local: String,
@@ -280,9 +282,7 @@ impl Service {
         match update {
             AccountUpdate::Fresh(info) => {
                 let mut new_settings = self.settings.clone();
-                new_settings.account_cache = Some(AccountCache {
-                    info: info.clone(),
-                });
+                new_settings.account_cache = Some(AccountCache { info: info.clone() });
                 if let Err(e) = crate::settings::save(&new_settings) {
                     warn!(error = %e, "cannot persist account cache");
                 } else {
@@ -427,7 +427,12 @@ impl Service {
         }
     }
 
-    fn publish(&mut self, state: UiState) {
+    fn publish(&mut self, mut state: UiState) {
+        // The avatar is a local preference owned by the settings; stamp it
+        // here so every publish path (including fresh
+        // `UiState { ..Default::default() }` builders such as the logout
+        // reset) carries the current value and change detection sees it.
+        state.profile_image = self.settings.profile_image.clone();
         if self.last_published.as_ref() == Some(&state) {
             self.state = state;
             return;
@@ -500,6 +505,7 @@ impl Service {
                 self.settings = new_settings;
                 self.initialize().await;
             }
+            Command::SetProfileImage(path) => self.set_profile_image(&path),
             Command::SetPair { local, remote } => self.set_pair(&local, &remote).await,
             Command::SyncNow => {
                 if let Some(hints) = &self.sync_hints {
@@ -1032,6 +1038,28 @@ impl Service {
             return;
         }
         self.sync.autostart = enabled;
+        self.publish_current();
+    }
+
+    /// Install a picked profile image and persist its path in the settings.
+    #[doc(hidden)]
+    pub fn set_profile_image(&mut self, path: &str) {
+        let src = crate::url::to_path_or_raw(path);
+        let installed = match crate::profile::install(&src) {
+            Ok(installed) => installed,
+            Err(message) => {
+                self.set_error(message);
+                return;
+            }
+        };
+        let mut new_settings = self.settings.clone();
+        new_settings.profile_image = Some(installed.display().to_string());
+        if let Err(e) = crate::settings::save(&new_settings) {
+            self.set_error(format!("Cannot save settings: {e}"));
+            return;
+        }
+        self.settings = new_settings;
+        self.state.error = None;
         self.publish_current();
     }
 }

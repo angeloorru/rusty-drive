@@ -47,7 +47,10 @@ trait SecretService {
     fn unlock(
         &self,
         objects: &[zbus::zvariant::OwnedObjectPath],
-    ) -> zbus::Result<(Vec<zbus::zvariant::OwnedObjectPath>, zbus::zvariant::OwnedObjectPath)>;
+    ) -> zbus::Result<(
+        Vec<zbus::zvariant::OwnedObjectPath>,
+        zbus::zvariant::OwnedObjectPath,
+    )>;
 }
 
 #[proxy(

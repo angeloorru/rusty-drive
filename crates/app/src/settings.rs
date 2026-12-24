@@ -26,6 +26,9 @@ pub struct Settings {
     pub remote_root: Option<String>,
     #[serde(default)]
     pub account_cache: Option<AccountCache>,
+    /// Absolute path of the installed profile image (avatar), if any.
+    #[serde(default)]
+    pub profile_image: Option<String>,
 }
 
 fn config_path() -> PathBuf {
