@@ -330,263 +330,35 @@ ApplicationWindow {
         }
     }
 
-    // Closes the profile popup once an image install or removal lands
-    // (both bump the state's profile_image_version) or an error arrives
-    // (a failed pick sets state.error, and the status card pill behind
-    // the popup is where it renders).
-    property int watchedProfileImageVersion: (window.appState.profile_image_version || 0)
-    onWatchedProfileImageVersionChanged: {
-        if (profilePopup.opened)
-            profilePopup.close()
-    }
-    property string watchedError: (window.appState.error || "")
-    onWatchedErrorChanged: {
-        if (profilePopup.opened)
-            profilePopup.close()
+
+    // Bottom-left of the avatar circle in window coordinates, mapped
+    // here because the window is reliable at this scope (the popup's
+    // own window lookup is not); falls back to the window's top-right
+    // corner when the drive view is not loaded (smoke runs).
+    property point popupAnchor: {
+        const view = screenLoader.item
+        if (view && view.avatarCircle)
+            return view.avatarCircle.mapToItem(window.contentItem, 0,
+                                                view.avatarCircle.height)
+        return Qt.point(window.width - 12, 12)
     }
 
     // Profile popup, opened by the avatar circle in the drive view.
-    // Lives at window level on purpose: a Qt 6.10 regression hangs
-    // Popup.open() for popups created inside Loader-loaded items, so it
-    // cannot be declared in DriveView (which the screen Loader creates).
-    Popup {
+    // Lives at window level on purpose (see ProfilePopup.qml: the Qt
+    // 6.10 popup-in-Loader hang), wired to the controller here.
+    ProfilePopup {
         id: profilePopup
-        width: 280
-        padding: 14
-        // dim enables the modeless scrim below (without it the
-        // Overlay.modeless item is never created).
-        dim: true
-        // A dimming scrim behind the popup. Deliberately non-modal and
-        // visible only on the drive screen: if closing ever fails in
-        // some environment, the popup can neither block input nor show
-        // anything on other screens. It also handles outside clicks
-        // (including re-clicks on the avatar), which the closePolicy
-        // alone gets wrong because the press closes the popup before
-        // the avatar's own click handler runs.
-        Overlay.modeless: Rectangle {
-            visible: window.currentScreen === "drive"
-            color: Qt.rgba(0, 0, 0, 0.35)
-            MouseArea {
-                anchors.fill: parent
-                onClicked: profilePopup.close()
-            }
-        }
-        closePolicy: Popup.CloseOnEscape
-
-        // Who is signed in; helpers moved here from the old account
-        // panel in the status card.
-        property var account: window.appState.account || {}
-        property real usedFraction: {
-            const max = account.max_space || 0
-            if (max <= 0)
-                return 0
-            return Math.min(1, Math.max(0, account.used_space / max))
-        }
-        function gib(bytes) {
-            return (bytes / 1073741824).toFixed(1) + " GiB"
-        }
-
-        // Bound to the avatar's geometry (below it, right-aligned) so
-        // the position is always correct when the popup shows. The
-        // avatar lives in the Loader-loaded DriveView; fall back to the
-        // window's top-right corner when it is not there (smoke runs).
-        x: {
-            const view = screenLoader.item
-            if (view && view.avatarCircle)
-                return view.avatarCircle.mapToItem(window.contentItem, 0, view.avatarCircle.height).x
-                    + view.avatarCircle.width - profilePopup.width
-            return window.width - profilePopup.width - 12
-        }
-        y: {
-            const view = screenLoader.item
-            if (view && view.avatarCircle)
-                return view.avatarCircle.mapToItem(window.contentItem, 0, view.avatarCircle.height).y + 8
-            return 12
-        }
-
-        background: Rectangle {
-            radius: 8
-            color: window.theme.card
-            border.color: window.theme.border
-            border.width: 1
-        }
-
-        contentItem: Column {
-            // The dropdown belongs to the drive screen only; never
-            // render its content anywhere else.
-            opacity: window.currentScreen === "drive" ? 1 : 0
-            spacing: 6
-
-            // Identity block (who is signed in); hidden until a fetch
-            // succeeds. Plain Text instead of SelectableText: the
-            // selection overlay would swallow clicks inside the popup.
-            Column {
-                visible: !!window.appState.account
-                width: parent.width
-                spacing: 6
-                Text {
-                    width: parent.width
-                    text: profilePopup.account.display_name
-                        || profilePopup.account.email || ""
-                    visible: text.length > 0
-                    textFormat: Text.PlainText
-                    font.pixelSize: 14
-                    font.bold: true
-                    color: window.theme.text
-                    wrapMode: Text.WordWrap
-                }
-                Text {
-                    width: parent.width
-                    visible: !!profilePopup.account.display_name
-                        && !!profilePopup.account.email
-                    text: profilePopup.account.email || ""
-                    textFormat: Text.PlainText
-                    font.pixelSize: 12
-                    color: window.theme.muted
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            // Separator line with breathing room above and below it.
-            Item {
-                visible: !!window.appState.account
-                width: parent.width
-                height: 13
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    y: 6
-                    color: window.theme.controlBorder
-                }
-            }
-
-            // Plan and storage usage, grouped under the identity.
-            Column {
-                visible: !!window.appState.account
-                width: parent.width
-                spacing: 6
-                Text {
-                    width: parent.width
-                    visible: (profilePopup.account.plan || "").length > 0
-                    text: profilePopup.account.plan || ""
-                    textFormat: Text.PlainText
-                    font.pixelSize: 12
-                    color: window.theme.muted
-                }
-                Text {
-                    width: parent.width
-                    text: qsTr("%1 of %2 used")
-                        .arg(profilePopup.gib(profilePopup.account.used_space || 0))
-                        .arg(profilePopup.gib(profilePopup.account.max_space || 0))
-                    textFormat: Text.PlainText
-                    font.pixelSize: 12
-                    color: window.theme.muted
-                }
-                // Storage usage bar.
-                Rectangle {
-                    width: parent.width
-                    height: 8
-                    radius: 4
-                    color: window.theme.controlBorder
-                    Rectangle {
-                        height: parent.height
-                        width: parent.width * profilePopup.usedFraction
-                        radius: 4
-                        color: window.theme.accent
-                    }
-                }
-                Text {
-                    width: parent.width
-                    visible: !!profilePopup.account.stale
-                    textFormat: Text.PlainText
-                    text: qsTr("Last known values, updated %1").arg(Qt.formatDateTime(new Date((profilePopup.account.updated_at || 0) * 1000), "hh:mm"))
-                    font.pixelSize: 12
-                    color: window.theme.warn
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            // Separator line with breathing room above and below it.
-            Item {
-                visible: !!window.appState.account
-                width: parent.width
-                height: 13
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    y: 6
-                    color: window.theme.controlBorder
-                }
-            }
-
-            // Portal failures land in pickerError (the pair forms show it
-            // too); surface it here so a failed pick is not invisible
-            // from the status view.
-            Text {
-                width: parent.width
-                visible: controller.pickerError.length > 0
-                text: controller.pickerError
-                textFormat: Text.PlainText
-                font.pixelSize: 12
-                color: window.theme.error
-                wrapMode: Text.WordWrap
-            }
-
-            ThemeCheckBox {
-                text: qsTr("Start at login")
-                checked: !!(window.appState.sync && window.appState.sync.autostart)
-                font.pixelSize: 12
-                onToggled: controller.setAutostart(checked)
-            }
-
-            // The image picker is its own preference, separate from the
-            // autostart toggle. Separator line with breathing room above
-            // and below it.
-            Item {
-                width: parent.width
-                height: 13
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    y: 6
-                    color: window.theme.controlBorder
-                }
-            }
-            ThemeButton {
-                width: parent.width
-                // Flips to removing once an image is installed.
-                text: window.appState.profile_image
-                    ? qsTr("Remove profile image")
-                    : qsTr("Add profile image")
-                enabled: !controller.pickerOpen
-                onClicked: window.appState.profile_image
-                    ? controller.removeProfileImage()
-                    : controller.browseProfileImage()
-            }
-
-            // Sign out is its own group: an account action, not a
-            // preference. Separator line with breathing room above and
-            // below it.
-            Item {
-                width: parent.width
-                height: 13
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    y: 6
-                    color: window.theme.controlBorder
-                }
-            }
-            ThemeButton {
-                width: parent.width
-                text: qsTr("Sign out")
-                onClicked: {
-                    // Close immediately, before the state round-trip,
-                    // so the dropdown never survives the screen switch.
-                    profilePopup.close()
-                    controller.signOut()
-                }
-            }
-        }
+        theme: window.theme
+        controller: controller
+        appState: window.appState
+        driveScreenActive: window.currentScreen === "drive"
+        anchorBottomLeft: window.popupAnchor
+        anchorWidth: screenLoader.item && screenLoader.item.avatarCircle
+            ? screenLoader.item.avatarCircle.width : 44
+        onBrowseProfileImageRequested: controller.browseProfileImage()
+        onRemoveProfileImageRequested: controller.removeProfileImage()
+        onAutostartToggled: (value) => controller.setAutostart(value)
+        onSignOutRequested: controller.signOut()
     }
+
 }
