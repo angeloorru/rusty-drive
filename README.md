@@ -54,6 +54,9 @@ sync engine, the tray indicator, and the GUI.
   The popup behind the circle also hosts Start at login, the image
   picker, and Sign out.
 
+See [PRIVACY.md](PRIVACY.md) for exactly what personal data the app
+stores locally and transmits.
+
 ## Installing
 
 The release workflow builds and publishes a signed pacman package, the signed pacman repository on GitHub Pages, and a Flatpak bundle on every `v*` tag; the sections below describe that release layout.

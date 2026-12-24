@@ -109,3 +109,18 @@ fn legacy_avatar_path_normalizes_to_the_extension() {
     let loaded = settings::load();
     assert_eq!(loaded.profile_image_ext.as_deref(), Some("jpg"));
 }
+
+#[test]
+fn saved_settings_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    settings::save(&Settings::default()).unwrap();
+
+    let mode = std::fs::metadata(config_path(temp.path()))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "config.json must be owner-only");
+}

@@ -1,6 +1,7 @@
 //! Minimal persistent settings (XDG config directory). Credentials are
 //! never stored locally. Sessions live in the CLI's OS keyring.
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -96,8 +97,17 @@ pub fn save(settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Write to a temp file and rename for atomicity.
+    // Write to a temp file and rename for atomicity. The file is 0600:
+    // it holds the account email and the folder paths, which other
+    // local users have no business reading.
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    use std::io::Write;
+    file.write_all(serde_json::to_string_pretty(settings)?.as_bytes())?;
     std::fs::rename(&tmp, &path)
 }
