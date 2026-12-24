@@ -224,7 +224,7 @@ Item {
                         placeholderText: qsTr("/home/you/Drive")
                         onTextChanged: form.localEdited(text)
                     }
-                    Button {
+                    ThemeButton {
                         id: chooseFolderButton
                         text: qsTr("Choose folder")
                         enabled: !root.appController.pickerOpen
@@ -286,15 +286,15 @@ Item {
                 color: theme.error
                 width: parent.width
             }
-            Button {
+            ThemeButton {
                 width: parent.width
+                primary: true
                 text: qsTr("Start syncing")
-                highlighted: true
                 enabled: form.localPath.length > 0 && form.remotePath.length > 0
                          && !root.ui.pair_busy
                 onClicked: form.submitted(form.localPath, form.remotePath)
             }
-            Button {
+            ThemeButton {
                 visible: form.showCancel
                 width: parent.width
                 text: qsTr("Cancel")

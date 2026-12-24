@@ -29,7 +29,7 @@ Rectangle {
             color: notice.tint
             width: parent.width
         }
-        Button {
+        ThemeButton {
             visible: notice.actionText.length > 0
             anchors.horizontalCenter: parent.horizontalCenter
             text: notice.actionText
