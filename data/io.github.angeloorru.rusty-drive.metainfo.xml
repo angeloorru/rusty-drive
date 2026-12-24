@@ -55,6 +55,9 @@
 
   <screenshots>
     <screenshot type="default">
+      <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/main.png</image>
+    </screenshot>
+    <screenshot type="default">
       <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/sign-in.png</image>
     </screenshot>
     <screenshot>
