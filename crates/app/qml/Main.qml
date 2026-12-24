@@ -160,7 +160,10 @@ ApplicationWindow {
         account: { display_name: "Ao", email: "ao@proton.me",
                    plan: "Proton Free", used_space: 1288490189,
                    max_space: 5368709120, stale: false, updated_at: 0 },
-        profile_image: ""
+        // A real tiny PNG written by main.rs in smoke mode, so the
+        // avatar exercises the Image/Canvas path, not just the
+        // silhouette fallback.
+        profile_image_url: "file:///tmp/rd-smoke-avatar.png"
     })
     // Parsed state shared with the child views, parsed once per update.
     property var appState: ({})

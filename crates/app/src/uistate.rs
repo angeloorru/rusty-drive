@@ -169,14 +169,17 @@ pub struct UiState {
     /// or the fetch never succeeded).
     #[serde(default)]
     pub account: Option<AccountUi>,
-    /// Absolute path of the local profile image (avatar); None shows the
+    /// Ready-to-load URL of the local profile image (avatar), with the
+    /// install generation baked into the query so the UI reloads the
+    /// image even when the path itself did not change. None shows the
     /// silhouette fallback.
     #[serde(default)]
-    pub profile_image: Option<String>,
-    /// Bumped on every profile image install, so the UI reloads the
-    /// image even when the path itself did not change.
+    pub profile_image_url: Option<String>,
+    /// Error from the last profile image operation (pick or removal);
+    /// shown inside the profile popup, separate from the general
+    /// `error` used by sync/CLI/login failures.
     #[serde(default)]
-    pub profile_image_version: u64,
+    pub profile_error: Option<String>,
 }
 
 impl From<rusty_drive_core::AccountInfo> for AccountUi {

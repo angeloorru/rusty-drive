@@ -22,12 +22,18 @@ const AVATAR_NAMES: [&str; 3] = ["avatar.png", "avatar.jpg", "avatar.jpeg"];
 pub struct StagedImage {
     tmp: PathBuf,
     dest: PathBuf,
+    ext: &'static str,
 }
 
 impl StagedImage {
     /// Final installed path (`avatar.png` or `avatar.jpg`).
     pub fn dest(&self) -> &Path {
         &self.dest
+    }
+
+    /// Canonical extension ("png" or "jpg") of the staged image.
+    pub fn extension(&self) -> &'static str {
+        self.ext
     }
 
     /// Remove the staged copy; used when settings cannot be saved.
@@ -134,7 +140,13 @@ pub fn stage(src: &Path) -> Result<StagedImage, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Cannot copy the profile image: {e}"));
     }
-    Ok(StagedImage { tmp, dest })
+    Ok(StagedImage { tmp, dest, ext })
+}
+
+/// Absolute path where the avatar of the given extension lives.
+pub fn avatar_path(ext: &str) -> PathBuf {
+    let dir = std::path::absolute(avatar_dir()).unwrap_or_else(|_| avatar_dir());
+    dir.join(format!("avatar.{ext}"))
 }
 
 /// Move the staged copy into place and remove any previous avatar under

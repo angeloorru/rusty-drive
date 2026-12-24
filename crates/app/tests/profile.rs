@@ -2,34 +2,12 @@
 //! the copy-into-config-dir behavior with replacement of stale avatars.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use rusty_drive::profile;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+mod common;
 
-struct EnvGuard {
-    saved: Option<std::ffi::OsString>,
-}
-
-impl EnvGuard {
-    fn new(temp: &Path) -> Self {
-        // SAFETY: serialized by ENV_LOCK in this test binary.
-        let saved = std::env::var_os("XDG_CONFIG_HOME");
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", temp) };
-        Self { saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: serialized by ENV_LOCK in this test binary.
-        match self.saved.take() {
-            Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
-            None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
-        }
-    }
-}
+use common::{ENV_LOCK, EnvGuard};
 
 fn avatar_dir(temp: &Path) -> std::path::PathBuf {
     temp.join("rusty-drive")

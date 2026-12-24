@@ -26,17 +26,11 @@ Popup {
     signal autostartToggled(bool enabled)
     signal signOutRequested()
 
-    // Closes itself once an image install or removal lands (both bump
-    // the state's profile_image_version) or an error arrives (a failed
-    // pick sets state.error, which renders on the status card behind
-    // this popup).
-    property int profileImageVersion: (popup.appState.profile_image_version || 0)
-    onProfileImageVersionChanged: {
-        if (popup.opened)
-            popup.close()
-    }
-    property string stateError: (popup.appState.error || "")
-    onStateErrorChanged: {
+    // Closes itself once an image install or removal lands (the state's
+    // image URL changes). Failures set profile_error, which is shown
+    // inline below instead of closing the popup.
+    property string imageUrl: (popup.appState.profile_image_url || "")
+    onImageUrlChanged: {
         if (popup.opened)
             popup.close()
     }
@@ -189,13 +183,14 @@ Popup {
 
         PopupSeparator { accountOnly: true }
 
-        // Portal failures land in pickerError (the pair forms show it
-        // too); surface it here so a failed pick is not invisible from
-        // the status view.
+        // Picker and validation failures surface right here: portal
+        // failures land in pickerError, install/removal failures in the
+        // state's dedicated profile_error.
         Text {
             width: parent.width
-            visible: popup.controller.pickerError.length > 0
-            text: popup.controller.pickerError
+            visible: (popup.appState.profile_error || "").length > 0
+                || popup.controller.pickerError.length > 0
+            text: popup.appState.profile_error || popup.controller.pickerError || ""
             textFormat: Text.PlainText
             font.pixelSize: 12
             color: popup.theme.error
@@ -215,11 +210,11 @@ Popup {
         ThemeButton {
             width: parent.width
             // Flips to removing once an image is installed.
-            text: popup.appState.profile_image
+            text: popup.appState.profile_image_url
                 ? qsTr("Remove profile image")
                 : qsTr("Add profile image")
             enabled: !popup.controller.pickerOpen
-            onClicked: popup.appState.profile_image
+            onClicked: popup.appState.profile_image_url
                 ? popup.removeProfileImageRequested()
                 : popup.browseProfileImageRequested()
         }

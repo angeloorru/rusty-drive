@@ -1,6 +1,8 @@
 //! Unit tests for UI state serialization and settings persistence.
 
 use rusty_drive::settings::Settings;
+
+mod common;
 use rusty_drive::uistate::{
     AccountUi, Screen, SyncPhase, SyncState, SyncStatus, TrayStatus, UiState, tray_status,
 };
@@ -20,8 +22,8 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         sync: None,
         pair_busy: false,
         account: None,
-        profile_image: Some("/home/me/.config/rusty-drive/avatar.png".into()),
-        profile_image_version: 7,
+        profile_image_url: Some("file:///home/me/.config/rusty-drive/avatar.png?v=7".into()),
+        profile_error: Some("not a PNG image".into()),
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
@@ -34,7 +36,9 @@ fn ui_state_roundtrips_and_uses_snake_case() {
     assert!(json.contains("\"pair_busy\":false"), "json: {json}");
     assert!(json.contains("\"cli_checking\":true"), "json: {json}");
     assert!(
-        json.contains("\"profile_image\":\"/home/me/.config/rusty-drive/avatar.png\""),
+        json.contains(
+            "\"profile_image_url\":\"file:///home/me/.config/rusty-drive/avatar.png?v=7\""
+        ),
         "json: {json}"
     );
     let parsed: UiState = serde_json::from_str(&json).unwrap();
@@ -42,8 +46,8 @@ fn ui_state_roundtrips_and_uses_snake_case() {
     assert_eq!(parsed.error.as_deref(), Some("boom"));
     assert!(parsed.busy);
     assert!(parsed.cli_checking);
-    assert_eq!(parsed.profile_image, state.profile_image);
-    assert_eq!(parsed.profile_image_version, 7);
+    assert_eq!(parsed.profile_image_url, state.profile_image_url);
+    assert_eq!(parsed.profile_error.as_deref(), Some("not a PNG image"));
     assert_eq!(
         parsed.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Outdated)
@@ -248,8 +252,8 @@ fn paused_and_new_fields_serialize_and_deserialize_defaults() {
     assert_eq!(parsed.screen, Screen::Drive);
     assert!(!parsed.pair_busy);
     assert!(!parsed.sync.unwrap().emptied);
-    assert!(parsed.profile_image.is_none());
-    assert_eq!(parsed.profile_image_version, 0);
+    assert!(parsed.profile_image_url.is_none());
+    assert!(parsed.profile_error.is_none());
 }
 
 #[test]
@@ -267,25 +271,18 @@ fn sync_state_serializes_snake_case_status_and_phase() {
     assert!(json.contains("\"phase\":\"scan\""), "json: {json}");
 }
 
-/// Serializes tests that mutate XDG_CONFIG_HOME.
-static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn settings_roundtrip_persists_to_config_dir() {
-    let _guard = CONFIG_LOCK.lock().unwrap();
+    let _guard = common::ENV_LOCK.lock().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    // The app reads XDG_CONFIG_HOME at call time; restore afterwards.
-    // SAFETY: single-threaded test; no other test mutates env concurrently.
-    let old = std::env::var_os("XDG_CONFIG_HOME");
-    unsafe { std::env::set_var("XDG_CONFIG_HOME", temp.path()) };
-    let _restore = defer::restore_env(old, "XDG_CONFIG_HOME");
+    let _env = common::EnvGuard::new(temp.path());
 
     let settings = Settings {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
         account_cache: None,
-        profile_image: None,
+        profile_image_ext: None,
     };
     rusty_drive::settings::save(&settings).unwrap();
     let loaded = rusty_drive::settings::load();
@@ -296,32 +293,11 @@ fn settings_roundtrip_persists_to_config_dir() {
     assert_eq!(rusty_drive::settings::load().cli_path, None);
 }
 
-/// Tiny guard to restore an env var when dropped (no external deps).
-mod defer {
-    pub fn restore_env(old: Option<std::ffi::OsString>, key: &'static str) -> impl Drop {
-        struct Guard(Option<std::ffi::OsString>, &'static str);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                // SAFETY: single-threaded test; no other test mutates env
-                // concurrently.
-                match &self.0 {
-                    Some(v) => unsafe { std::env::set_var(self.1, v) },
-                    None => unsafe { std::env::remove_var(self.1) },
-                }
-            }
-        }
-        Guard(old, key)
-    }
-}
-
 #[test]
 fn invalid_config_falls_back_to_defaults() {
-    let _guard = CONFIG_LOCK.lock().unwrap();
+    let _guard = common::ENV_LOCK.lock().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("XDG_CONFIG_HOME");
-    // SAFETY: single-threaded test; no other test mutates env concurrently.
-    unsafe { std::env::set_var("XDG_CONFIG_HOME", temp.path()) };
-    let _restore = defer::restore_env(old, "XDG_CONFIG_HOME");
+    let _env = common::EnvGuard::new(temp.path());
 
     std::fs::create_dir_all(temp.path().join("rusty-drive")).unwrap();
     std::fs::write(temp.path().join("rusty-drive/config.json"), "{not json").unwrap();

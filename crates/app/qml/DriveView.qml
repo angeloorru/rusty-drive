@@ -614,20 +614,13 @@ Item {
             // Canvas is used because the parent's clip let square
             // corners through on some backends and Qt 6 requires
             // precompiled shaders for ShaderEffect, while the canvas
-            // draws the circular crop itself everywhere. The path must
-            // be wrapped into a file URL explicitly: Qt.resolvedUrl
-            // would resolve it against the app's qrc base, and encoding
-            // the slashes (encodeURIComponent) yields a URL Qt 6 cannot
-            // load. encodeURI keeps the slashes and encodes spaces.
+            // draws the circular crop itself everywhere. The state
+            // carries a ready file URL with the install generation in
+            // the query, so a re-pick reloads the same path.
             Image {
                 id: avatarImage
                 visible: false
-                // The version query makes the URL change on every
-                // install, so a re-pick reloads the same path.
-                source: root.ui.profile_image
-                    ? "file://" + encodeURI(root.ui.profile_image)
-                      + "?v=" + (root.ui.profile_image_version || 0)
-                    : ""
+                source: root.ui.profile_image_url || ""
             }
             Canvas {
                 id: avatarCanvas

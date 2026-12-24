@@ -26,20 +26,40 @@ pub struct Settings {
     pub remote_root: Option<String>,
     #[serde(default)]
     pub account_cache: Option<AccountCache>,
-    /// Absolute path of the installed profile image (avatar), if any.
-    #[serde(default)]
-    pub profile_image: Option<String>,
+    /// Installed avatar extension ("png" or "jpg"); the path itself is
+    /// derived from the config dir at publish time. Older configs stored
+    /// a full path under `profile_image`; the alias reads it and `load`
+    /// normalizes it to the extension.
+    #[serde(default, alias = "profile_image")]
+    pub profile_image_ext: Option<String>,
 }
 
 fn config_path() -> PathBuf {
     crate::xdg::app_config_dir().join("config.json")
 }
 
+/// Reduce a stored avatar value to its extension: accepts "png"/"jpg"
+/// directly, and full paths like ".../avatar.png" from older configs.
+fn normalize_avatar_ext(value: Option<String>) -> Option<String> {
+    let value = value?;
+    if matches!(value.as_str(), "png" | "jpg") {
+        return Some(value);
+    }
+    match value.rsplit('.').next() {
+        Some("png") => Some("png".into()),
+        Some("jpg" | "jpeg") => Some("jpg".into()),
+        _ => None,
+    }
+}
+
 pub fn load() -> Settings {
     let path = config_path();
     match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(settings) => settings,
+        Ok(text) => match serde_json::from_str::<Settings>(&text) {
+            Ok(mut settings) => {
+                settings.profile_image_ext = normalize_avatar_ext(settings.profile_image_ext);
+                settings
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
