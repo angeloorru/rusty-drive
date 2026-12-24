@@ -84,10 +84,10 @@ Item {
                 }
 
                 // ---- Primary action ----
-                Button {
+                ThemeButton {
                     width: parent.width
+                    primary: true
                     text: qsTr("Retry")
-                    highlighted: true
                     onClicked: root.appController.initialize()
                 }
 

@@ -1,49 +1,71 @@
 import QtQuick
-import QtQuick.Controls
 
-// Convention for the app's buttons: at most one primary per view
-// (highlighted, so the style fills it with the accent color), the rest
-// neutral, all drawn natively by the active style like every other
-// view's buttons. Focus is keyboard-only: a mouse click activates
-// without taking focus, so nothing flashes a focus ring after a click
-// and a clicked secondary never looks like a primary.
-Button {
-    id: btn
+// Shared button for every view. Built from plain items only (the same
+// pattern as the option rows), so no desktop style can override, hide,
+// or fail to instantiate it. Light and dark are decided from the actual
+// rendered window color; all state colors follow the window palette.
+Item {
+    id: root
+    height: 36
     property bool primary: false
-    focusPolicy: Qt.TabFocus
-    highlighted: btn.primary
+    property alias text: label.text
+    signal clicked()
 
-    // The platform style draws flat white secondaries on light themes,
-    // which disappear on the white card: one overlay adds the missing
-    // border plus hover/pressed tint ON TOP of the native chrome. The
-    // border and the tint share the same rectangle, so both follow the
-    // exact same corner radius by construction. Hidden on dark themes,
-    // where the native chrome already reads.
-    readonly property bool lightScheme: Qt.styleHints.colorScheme !== Qt.Dark
-    // Follow the native background's corner radius so the overlay
-    // corners never draw their own arc inside the button. A missing or
-    // zero radius (some style delegates) falls back to the desktop
-    // style's small-control radius instead of an arbitrary one.
-    readonly property real cornerRadius: {
-        const r = btn.background ? btn.background.radius : 0
-        return r > 0 ? r : 3
+    readonly property color windowColor: root.Window.window
+        ? root.Window.window.palette.window : "#ffffff"
+    readonly property color baseColor: root.Window.window
+        ? root.Window.window.palette.base : "#ffffff"
+    readonly property bool darkFace:
+        (0.299 * windowColor.r + 0.587 * windowColor.g + 0.114 * windowColor.b) < 0.5
+    readonly property color accent: root.Window.window
+        ? root.Window.window.palette.highlight : "#308cc6"
+    readonly property color accentText: {
+        const lum = 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b
+        return lum > 0.6 ? "#000000" : "#ffffff"
     }
+    readonly property color faceColor: root.primary
+        ? accent
+        : (darkFace ? baseColor : windowColor)
+    readonly property color hoverColor: root.primary
+        ? Qt.lighter(accent, 1.1)
+        : (darkFace ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.12))
+    readonly property color pressedColor: root.primary
+        ? Qt.darker(accent, 1.15)
+        : (darkFace ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.2))
+    readonly property color borderColor: root.primary
+        ? accent
+        : (darkFace
+           ? Qt.rgba(root.Window.window.palette.placeholderText.r,
+                     root.Window.window.palette.placeholderText.g,
+                     root.Window.window.palette.placeholderText.b, 0.6)
+           : Qt.rgba(0.62, 0.66, 0.71))
 
     Rectangle {
         anchors.fill: parent
-        radius: btn.cornerRadius
-        visible: btn.lightScheme && !btn.primary
-        color: btn.hovered
-            ? Qt.rgba(btn.palette.highlight.r, btn.palette.highlight.g,
-                      btn.palette.highlight.b, btn.down ? 0.14 : 0.07)
-            : "transparent"
+        radius: 5
+        color: mouseArea.pressed ? root.pressedColor
+             : mouseArea.containsMouse ? root.hoverColor
+             : root.faceColor
         border.width: 1
-        border.color: btn.down
-            ? Qt.rgba(btn.palette.highlight.r, btn.palette.highlight.g,
-                      btn.palette.highlight.b, 0.7)
-            : btn.hovered
-              ? Qt.rgba(btn.palette.highlight.r, btn.palette.highlight.g,
-                        btn.palette.highlight.b, 0.45)
-              : Qt.rgba(btn.palette.mid.r, btn.palette.mid.g, btn.palette.mid.b, 0.8)
+        border.color: root.borderColor
+    }
+    Text {
+        id: label
+        anchors.fill: parent
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        color: root.primary
+            ? root.accentText
+            : (root.enabled
+               ? root.Window.window.palette.text
+               : root.Window.window.palette.placeholderText)
+    }
+    MouseArea {
+        id: mouseArea
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: root.clicked()
     }
 }

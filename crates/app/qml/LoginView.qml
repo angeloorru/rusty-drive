@@ -108,10 +108,10 @@ Item {
                 // Never disabled: while a sign-in attempt waits it
                 // becomes Cancel, which aborts the attempt and returns
                 // the button to Sign in.
-                Button {
+                ThemeButton {
                     width: parent.width
+                    primary: true
                     text: root.ui.busy ? qsTr("Cancel") : qsTr("Sign in")
-                    highlighted: true
                     onClicked: root.ui.busy
                         ? root.appController.cancelLogin()
                         : root.appController.beginLogin()
@@ -158,7 +158,7 @@ Item {
                             }
                         }
                         // Cancel lives on the primary button while busy.
-                        Button {
+                        ThemeButton {
                             visible: !!root.ui.login_url
                             text: qsTr("Open sign-in page")
                             onClicked: root.appController.openLoginUrl()
