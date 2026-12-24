@@ -45,15 +45,21 @@
     <category>FileTools</category>
   </categories>
   <keywords>
-    <keyword>Rusty</keyword>
+    <keyword>Proton Drive</keyword>
+    <keyword>Client</keyword>
     <keyword>Drive</keyword>
     <keyword>Sync</keyword>
     <keyword>Cloud</keyword>
+    <keyword>Cloud Storage</keyword>
+    <keyword>Storage</keyword>
   </keywords>
 
   <content_rating type="oars-1.1" />
 
   <screenshots>
+    <screenshot type="default">
+      <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/main.png</image>
+    </screenshot>
     <screenshot type="default">
       <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/sign-in.png</image>
     </screenshot>

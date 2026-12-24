@@ -19,6 +19,42 @@ Item {
     property bool changePanelVisible: false
     // Problem states show the warning glyph instead of a green check.
     property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused"
+    // One-word heading for the status card: problem states name the
+    // problem, the rest follow the pass state.
+    property string statusWord: {
+        if (root.isProblem) {
+            switch (root.sync.status) {
+            case "offline": return qsTr("Offline")
+            case "paused": return qsTr("Sync paused")
+            case "error": return qsTr("Sync error")
+            default: return qsTr("Attention needed") // warning
+            }
+        }
+        return root.sync.settled ? qsTr("Synchronized") : qsTr("Syncing")
+    }
+    // The path line is split so the folder path can render in the
+    // regular text color: a muted prefix ("Synchronized into:", or the
+    // problem state for problem states) followed by the path itself.
+    property string pathPrefix: {
+        if (root.isProblem)
+            return root.statusWord + ":"
+        return root.sync.settled ? qsTr("Synchronized into:") : qsTr("Syncing into:")
+    }
+    property string pathValue: root.sync.local_root || "?"
+    // Round spinner while a pass is in flight (or its settle confirm is
+    // pending); green check once the state is verified settled.
+    property bool showSpinner: !root.isProblem && !root.sync.settled
+        && (root.sync.status === "running" || root.sync.status === "syncing")
+    property bool showCheck: !root.isProblem && root.sync.settled === true
+
+    // The avatar was clicked: Main.qml opens the window-level profile
+    // popup. Popups cannot live inside this view (a Qt 6.10 regression
+    // hangs open() for popups created inside Loader-loaded items), so
+    // the popup is owned by the window and this view only signals.
+    signal accountRequested()
+    // Exposed for Main.qml to position the popup against: ids are not
+    // reachable from outside the component.
+    property alias avatarCircle: avatar
 
     // The OS folder picker (freedesktop portal) returns through the
     // controller; copy the picked folder into the form.
@@ -59,6 +95,15 @@ Item {
             hoverEnabled: true
             cursorShape: option.selectable ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: option.clicked()
+        }
+        // Radio semantics plus keyboard selection for the option rows.
+        activeFocusOnTab: option.selectable
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: option.title
+        Accessible.checked: option.selected
+        Keys.onSpacePressed: {
+            option.clicked()
+            event.accepted = true
         }
 
         Row {
@@ -186,9 +231,10 @@ Item {
                         height: chooseFolderButton.height
                         text: form.localPath
                         placeholderText: qsTr("/home/you/Drive")
+                        Accessible.name: qsTr("Local folder")
                         onTextChanged: form.localEdited(text)
                     }
-                    Button {
+                    ThemeButton {
                         id: chooseFolderButton
                         text: qsTr("Choose folder")
                         enabled: !root.appController.pickerOpen
@@ -250,15 +296,15 @@ Item {
                 color: theme.error
                 width: parent.width
             }
-            Button {
+            ThemeButton {
                 width: parent.width
+                primary: true
                 text: qsTr("Start syncing")
-                highlighted: true
                 enabled: form.localPath.length > 0 && form.remotePath.length > 0
                          && !root.ui.pair_busy
                 onClicked: form.submitted(form.localPath, form.remotePath)
             }
-            Button {
+            ThemeButton {
                 visible: form.showCancel
                 width: parent.width
                 text: qsTr("Cancel")
@@ -308,131 +354,357 @@ Item {
         anchors.fill: parent
         color: "transparent"
 
-        Column {
-            anchors.centerIn: parent
-            spacing: 16
-            width: 460
+        // Same Flickable + card pattern as the sign-in and CLI views.
+        Flickable {
+            anchors.fill: parent
+            contentWidth: Math.max(width, 600)
+            contentHeight: statusCard.y + statusCard.height + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
 
-            Text {
-                text: root.isProblem ? "⚠" : "✓"
-                font.pixelSize: 48
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: root.isProblem ? theme.error : theme.ok
-            }
-            Text {
-                text: qsTr("Syncing")
-                font.pixelSize: 22
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: theme.text
-            }
-            Text {
-                text: (root.sync.local_root || "?") + "  ⇄  " + (root.sync.remote_root || "?")
-                elide: Text.ElideMiddle
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                color: theme.muted
-            }
-            SelectableText {
-                theme: root.theme
-                text: root.sync.last_result || ""
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                color: root.isProblem ? theme.error : theme.muted
-            }
-            SelectableText {
-                theme: root.theme
-                visible: !!root.ui.error
-                text: root.ui.error || ""
-                color: theme.error
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            // Local folder scanned empty: ask the user before deleting
-            // anything in the cloud.
-            Row {
-                visible: root.sync.status === "paused" && !!root.sync.emptied
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Restore from cloud")
-                    highlighted: true
-                    onClicked: root.appController.restoreFromCloud()
-                }
-                Button {
-                    text: qsTr("I deleted everything")
-                    onClicked: root.appController.confirmLocalDeletion()
-                }
-            }
-
-            // CLI freshness notice: the wrapper's tested CLI version is
-            // compiled in; warn when the installed CLI differs.
             Rectangle {
-                visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
-                width: parent.width
-                radius: 6
-                color: root.ui.cli_freshness === "outdated" ? theme.errorBg : theme.warnBg
-                border.color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                id: statusCard
+                anchors.top: parent.top
+                anchors.topMargin: 36
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 560
+                // Anchors do not size the parent, so without this the
+                // card would collapse to zero height and its background
+                // and border would never render.
+                height: statusColumn.implicitHeight + 64
+                radius: 12
+                color: theme.card
+                border.color: theme.border
+                border.width: 1
+
                 Column {
-                    anchors.margins: 10
+                    id: statusColumn
                     anchors.fill: parent
-                    spacing: 6
+                    anchors.margins: 32
+                    spacing: 16
+
+                    // The state block reads as one unit: tight spacing
+                    // inside, then the column's larger spacing separates
+                    // it from the actions below.
+                    Column {
+                        width: parent.width
+                        spacing: 8
+
+                        Text {
+                            text: root.statusWord
+                            font.pixelSize: 24
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                            color: theme.text
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        // State glyph under the heading: round spinner
+                        // while a pass runs, check once settled, warning
+                        // glyph for problem states. The glyphs sit in a
+                        // soft tinted circle so they read as a badge.
+                        BusyIndicator {
+                            visible: root.showSpinner
+                            running: root.showSpinner
+                            width: 48
+                            height: 48
+                            anchors.horizontalCenter: parent.horizontalCenter
+                        }
+                        Rectangle {
+                            visible: root.showCheck || root.isProblem
+                            width: 44
+                            height: 44
+                            radius: 22
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            color: Qt.rgba(
+                                root.isProblem ? theme.error.r : theme.ok.r,
+                                root.isProblem ? theme.error.g : theme.ok.g,
+                                root.isProblem ? theme.error.b : theme.ok.b, 0.15)
+                            Text {
+                                anchors.centerIn: parent
+                                text: root.isProblem ? "⚠" : "✓"
+                                font.pixelSize: 24
+                                color: root.isProblem ? theme.error : theme.ok
+                            }
+                        }
+                        // Muted prefix + the folder path in the regular
+                        // text color, so the important part stands out.
+                        Row {
+                            id: pathRow
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 8
+                            SelectableText {
+                                id: pathPrefixText
+                                theme: root.theme
+                                width: implicitWidth
+                                text: root.pathPrefix
+                                font.pixelSize: 12
+                                font.letterSpacing: 0.4
+                                color: theme.muted
+                            }
+                            SelectableText {
+                                theme: root.theme
+                                width: Math.min(implicitWidth,
+                                                pathRow.parent.width - pathRow.spacing
+                                                - pathPrefixText.width)
+                                text: root.pathValue
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                color: theme.text
+                            }
+                        }
+                        // Error as a soft red pill, matching the CLI
+                        // freshness notice.
+                        Rectangle {
+                            visible: !!root.ui.error
+                            width: parent.width
+                            radius: 6
+                            color: theme.errorBg
+                            border.color: Qt.rgba(theme.error.r, theme.error.g,
+                                                  theme.error.b, 0.55)
+                            implicitHeight: errorText.implicitHeight + 16
+                            SelectableText {
+                                id: errorText
+                                theme: root.theme
+                                text: root.ui.error || ""
+                                color: theme.error
+                                width: parent.width - 16
+                                horizontalAlignment: Text.AlignHCenter
+                                anchors.centerIn: parent
+                            }
+                        }
+                    }
+
+                    // Local folder scanned empty: ask the user before deleting
+                    // anything in the cloud.
+                    Row {
+                        visible: root.sync.status === "paused" && !!root.sync.emptied
+                        width: parent.width
+                        spacing: 8
+                        ThemeButton {
+                            primary: true
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("Restore from cloud")
+                            onClicked: root.appController.restoreFromCloud()
+                        }
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("I deleted everything")
+                            onClicked: root.appController.confirmLocalDeletion()
+                        }
+                    }
+
+                    // CLI freshness notice: the wrapper's tested CLI version is
+                    // compiled in; warn when the installed CLI differs.
+                    Rectangle {
+                        visible: root.ui.cli_freshness === "outdated" || root.ui.cli_freshness === "newer"
+                        width: parent.width
+                        radius: 6
+                        color: root.ui.cli_freshness === "outdated" ? theme.errorBg : theme.warnBg
+                        border.color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                        Column {
+                            anchors.margins: 10
+                            anchors.fill: parent
+                            spacing: 6
+                            SelectableText {
+                                theme: root.theme
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
+                                text: root.ui.cli_freshness === "outdated"
+                                    ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                                    : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
+                            }
+                            ThemeButton {
+                                visible: root.ui.cli_freshness === "outdated"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("Open download page")
+                                onClicked: root.appController.openDownloadPage()
+                            }
+                        }
+                    }
+                    // Action rows: each row spans the card and its buttons
+                    // share it equally, so all four actions read as one
+                    // uniform block. Sync now is the one primary.
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        ThemeButton {
+                            primary: true
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("Sync now")
+                            onClicked: root.appController.syncNow()
+                        }
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("Open folder")
+                            onClicked: root.appController.openLocalFolder()
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("Change sync folder")
+                            onClicked: {
+                                root.appController.clearError()
+                                root.pendingLocalPath = root.sync.local_root || ""
+                                root.pendingRemotePath = root.sync.remote_root || "/my-files"
+                                root.changePanelVisible = true
+                            }
+                        }
+                        ThemeButton {
+                            width: (parent.width - parent.spacing) / 2
+                            text: qsTr("Quit")
+                            onClicked: root.appController.requestQuit()
+                        }
+                    }
+
+                    // Card footer: closing the window keeps the app alive
+                    // in the system tray, where the same actions are
+                    // available.
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: theme.border
+                    }
                     SelectableText {
                         theme: root.theme
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        color: root.ui.cli_freshness === "outdated" ? theme.error : theme.warn
-                        text: root.ui.cli_freshness === "outdated"
-                            ? qsTr("The installed CLI client (%1) is older than the version this app was tested with (%2). Please update the client.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                            : qsTr("The installed CLI client (%1) is newer than the tested version (%2). It should keep working, but new changes are untested.").arg(root.ui.cli_version || "").arg(root.ui.cli_tested || "")
-                    }
-                    Button {
-                        visible: root.ui.cli_freshness === "outdated"
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: qsTr("Open download page")
-                        onClicked: root.appController.openDownloadPage()
+                        color: theme.muted
+                        font.pixelSize: 12
+                        text: qsTr("You can close this window. Rusty Drive keeps running in the system tray.")
                     }
                 }
+
             }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Sync now")
-                    onClicked: root.appController.syncNow()
-                }
-                Button {
-                    text: qsTr("Open folder")
-                    onClicked: root.appController.openLocalFolder()
-                }
+        }
+
+        // Profile circle in the window's top right corner: the account
+        // details, start-at-login setting, profile image picker, and
+        // sign-out live behind it.
+        Rectangle {
+            id: avatar
+            width: 44
+            height: 44
+            radius: 22
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 20
+            anchors.rightMargin: 20
+            color: theme.accentBg
+            border.width: avatar.activeFocus ? 2 : 1
+            border.color: avatar.activeFocus
+                ? theme.accent
+                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+            clip: true
+            // Keyboard and screen readers can reach the account popup
+            // like any other button.
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Account")
+            Keys.onSpacePressed: {
+                root.accountRequested()
+                event.accepted = true
             }
-            CheckBox {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Start at login")
-                checked: !!root.sync.autostart
-                onToggled: root.appController.setAutostart(checked)
+            Keys.onEnterPressed: {
+                root.accountRequested()
+                event.accepted = true
             }
-            Row {
+            Keys.onReturnPressed: {
+                root.accountRequested()
+                event.accepted = true
+            }
+
+            // Silhouette placeholder: head circle + shoulders, sized to
+            // stay fully inside the circle.
+            property bool everLoaded: false
+            Rectangle {
+                visible: !avatarCanvas.visible
+                width: 12
+                height: 12
+                radius: 6
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Button {
-                    text: qsTr("Change…")
-                    onClicked: {
-                        root.appController.clearError()
-                        root.pendingLocalPath = root.sync.local_root || ""
-                        root.pendingRemotePath = root.sync.remote_root || "/my-files"
-                        root.changePanelVisible = true
+                y: 9
+                color: theme.accent
+            }
+            Rectangle {
+                visible: !avatarCanvas.visible
+                width: 24
+                height: 12
+                radius: 6
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 24
+                color: theme.accent
+            }
+            // The picked image, painted into a circle on a canvas. A
+            // Canvas is used because the parent's clip let square
+            // corners through on some backends and Qt 6 requires
+            // precompiled shaders for ShaderEffect, while the canvas
+            // draws the circular crop itself everywhere. The state
+            // carries a ready file URL with the install generation in
+            // the query, so a re-pick reloads the same path.
+            Image {
+                id: avatarImage
+                visible: false
+                source: root.ui.profile_image_url || ""
+            }
+            Canvas {
+                id: avatarCanvas
+                width: parent.width - 4
+                height: parent.height - 4
+                anchors.centerIn: parent
+                // Stays visible through reloads (a re-pick keeps the old
+                // frame while the new one loads) but hides when the
+                // image is removed or broken, so the placeholder returns.
+                visible: avatar.everLoaded
+                    && (avatarImage.status === Image.Ready
+                        || avatarImage.status === Image.Loading)
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.reset()
+                    // Circular clip, then the image scaled to cover the
+                    // canvas (PreserveAspectCrop) inside it.
+                    ctx.beginPath()
+                    ctx.arc(width / 2, height / 2, width / 2, 0, Math.PI * 2)
+                    ctx.clip()
+                    const iw = avatarImage.paintedWidth
+                    const ih = avatarImage.paintedHeight
+                    if (iw > 0 && ih > 0) {
+                        const scale = Math.max(width / iw, height / ih)
+                        const dw = iw * scale
+                        const dh = ih * scale
+                        ctx.drawImage(avatarImage, (width - dw) / 2, (height - dh) / 2, dw, dh)
                     }
                 }
-                Button {
-                    text: qsTr("Sign out")
-                    onClicked: root.appController.signOut()
-                }
-                Button {
-                    text: qsTr("Quit")
-                    onClicked: root.appController.requestQuit()
+            }
+            Connections {
+                target: avatarImage
+                function onStatusChanged() {
+                    if (avatarImage.status === Image.Ready) {
+                        avatar.everLoaded = true
+                        avatarCanvas.requestPaint()
+                    } else if (avatarImage.status === Image.Null
+                            || avatarImage.status === Image.Error) {
+                        // Source removed or undecodable: drop the old
+                        // frame so the placeholder comes back.
+                        avatar.everLoaded = false
+                    }
                 }
             }
+
+            MouseArea {
+                id: avatarMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.accountRequested()
+            }
+            ToolTip.text: qsTr("Account")
+            ToolTip.visible: avatarMouse.containsMouse
+            ToolTip.delay: 500
         }
     }
 

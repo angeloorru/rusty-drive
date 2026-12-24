@@ -40,6 +40,9 @@ fn main() {
         "SelectableText.qml",
         "Notice.qml",
         "StepRow.qml",
+        "ThemeButton.qml",
+        "ThemeCheckBox.qml",
+        "ProfilePopup.qml",
     ] {
         let qml = manifest_dir.join("qml").join(name);
         println!("cargo:rerun-if-changed={}", qml.display());
@@ -55,6 +58,9 @@ fn main() {
             "qml/SelectableText.qml",
             "qml/Notice.qml",
             "qml/StepRow.qml",
+            "qml/ThemeButton.qml",
+            "qml/ThemeCheckBox.qml",
+            "qml/ProfilePopup.qml",
         ]));
 
     builder.files(["src/cxxqt_object.rs"]).build();

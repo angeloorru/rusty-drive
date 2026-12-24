@@ -10,6 +10,7 @@ Item {
 
     width: parent.width
     implicitHeight: label.implicitHeight
+    implicitWidth: label.implicitWidth
     property alias text: label.text
     property alias color: label.color
     property alias font: label.font
@@ -46,5 +47,14 @@ Item {
         selectionColor: theme.selectionBg
         selectedTextColor: theme.selectionText
         activeFocusOnPress: false
+    }
+    // The overlay never takes focus, so the standard copy shortcut
+    // would never reach it: handle it here instead. Enabled only
+    // while this instance holds a selection, so exactly the selected
+    // text ends up on the clipboard.
+    Shortcut {
+        sequence: StandardKey.Copy
+        enabled: editor.selectedText.length > 0
+        onActivated: editor.copy()
     }
 }

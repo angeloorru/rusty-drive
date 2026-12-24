@@ -18,7 +18,7 @@ Item {
     property string cliStatusText: {
         if (root.ui.cli_checking) return qsTr("Checking version…")
         // Strip the semver build metadata: the footer only needs "0.9.0".
-        var v = (root.ui.cli_version || "").split("+")[0]
+        const v = (root.ui.cli_version || "").split("+")[0]
         if (root.ui.cli_freshness === "current") return qsTr("Up to date (%1)").arg(v)
         if (root.ui.cli_freshness === "outdated") return qsTr("Update available (%1)").arg(v)
         if (root.ui.cli_freshness === "newer") return qsTr("%1 (newer than tested)").arg(v)
@@ -108,10 +108,10 @@ Item {
                 // Never disabled: while a sign-in attempt waits it
                 // becomes Cancel, which aborts the attempt and returns
                 // the button to Sign in.
-                Button {
+                ThemeButton {
                     width: parent.width
+                    primary: true
                     text: root.ui.busy ? qsTr("Cancel") : qsTr("Sign in")
-                    highlighted: true
                     onClicked: root.ui.busy
                         ? root.appController.cancelLogin()
                         : root.appController.beginLogin()
@@ -158,7 +158,7 @@ Item {
                             }
                         }
                         // Cancel lives on the primary button while busy.
-                        Button {
+                        ThemeButton {
                             visible: !!root.ui.login_url
                             text: qsTr("Open sign-in page")
                             onClicked: root.appController.openLoginUrl()
@@ -236,6 +236,9 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
+                    // Deliberately a flat native chip, not a ThemeButton:
+                    // it sits in the compact status footer row, and a
+                    // bordered 36px button would break the row's height.
                     Button {
                         visible: !root.ui.cli_checking && root.ui.cli_freshness === "outdated"
                         width: visible ? implicitWidth : 0

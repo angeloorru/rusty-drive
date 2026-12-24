@@ -85,15 +85,15 @@ Item {
                 }
 
                 // ---- Actions ----
-                Button {
+                ThemeButton {
                     width: parent.width
+                    primary: true
                     text: qsTr("Open download page")
-                    highlighted: true
                     onClicked: root.appController.openDownloadPage()
                 }
                 // The OS file dialog (freedesktop portal) opens through
                 // the controller; the picked path applies immediately.
-                Button {
+                ThemeButton {
                     width: parent.width
                     text: qsTr("Locate binary")
                     enabled: !root.appController.pickerOpen

@@ -102,6 +102,16 @@ fn main() -> std::process::ExitCode {
 
     if smoke_test {
         use cxx_qt::casting::Upcast;
+        // A tiny 1x1 PNG so the smoke avatar exercises the real
+        // Image/Canvas path instead of only the silhouette fallback
+        // (Main.qml's smoke state points at this path).
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96,
+            248, 95, 15, 0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        let _ = std::fs::write("/tmp/rd-smoke-avatar.png", TINY_PNG);
         // The controller reads this when Main.qml creates it: the QML
         // side then instantiates every view and quits with the verdict.
         unsafe {

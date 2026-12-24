@@ -2,9 +2,14 @@
 
 use std::path::PathBuf;
 
-/// Convert a `file://` URL to a local path.
+/// Convert a `file://` URL to a local path. Only URLs with an empty
+/// host qualify; `file://host/path` would otherwise decode to a bogus
+/// relative path.
 pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
+    if !rest.starts_with('/') {
+        return None;
+    }
     Some(PathBuf::from(percent_decode(rest)))
 }
 
@@ -12,6 +17,22 @@ pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
 /// is not a URL (older UI builds and the setup form pass plain paths).
 pub fn to_path_or_raw(url: &str) -> PathBuf {
     file_url_to_path(url).unwrap_or_else(|| PathBuf::from(url))
+}
+
+/// Percent-encode `path` for use inside a `file://` URL: every byte
+/// outside the unreserved set and `/` becomes %XX, so spaces, `#`, `?`,
+/// and non-ASCII never break or truncate the URL.
+pub fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 pub fn percent_decode(s: &str) -> String {

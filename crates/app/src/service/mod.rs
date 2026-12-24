@@ -17,14 +17,17 @@ use tracing::{debug, error, info, warn};
 
 use rusty_drive_sync::state::StateDb;
 
-use crate::settings::Settings;
+use crate::settings::{AccountCache, Settings};
 use crate::uistate::{Screen, SyncState, SyncStatus, UiState};
 
+#[doc(hidden)]
+pub mod account;
 #[doc(hidden)]
 pub mod login;
 #[doc(hidden)]
 pub mod sync;
 
+use account::AccountUpdate;
 use login::LoginEvent;
 use sync::{Hint, SyncUpdate};
 
@@ -37,6 +40,10 @@ pub enum Command {
     CancelLogin,
     Logout,
     SetCliPath(String),
+    /// Install a picked profile image and record it in the settings.
+    SetProfileImage(String),
+    /// Remove the installed profile image and clear it from the settings.
+    RemoveProfileImage,
     /// Configure (or reconfigure) the local <-> remote sync pair.
     SetPair {
         local: String,
@@ -54,12 +61,14 @@ pub enum Command {
     CheckCli,
     /// Clear the last error shown in the UI.
     ClearError,
+    /// Re-fetch the account dashboard panel (tray menu "Show window").
+    RefreshAccount,
     Shutdown,
 }
 
 #[derive(Debug)]
 pub enum Event {
-    StateChanged(UiState),
+    StateChanged(Box<UiState>),
     /// Sent right before the actor exits after `Command::Shutdown`.
     ShutdownComplete,
 }
@@ -71,6 +80,8 @@ pub enum Event {
 pub enum Internal {
     Sync(SyncUpdate),
     Login(LoginEvent),
+    /// Result of an account dashboard fetch pass.
+    Account(AccountUpdate),
     /// The sync loop thread of the given generation has exited (early
     /// init failure or shutdown); the actor drops its hints channel.
     LoopExited {
@@ -221,6 +232,14 @@ pub struct Service {
     /// Shutdown signal for the sync loop.
     #[doc(hidden)]
     pub sync_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// An account dashboard fetch pass is in flight (the next update
+    /// clears it).
+    #[doc(hidden)]
+    pub account_inflight: bool,
+    /// Bumped on every profile image install so the UI can tell that
+    /// the same path's contents changed and reload it.
+    #[doc(hidden)]
+    pub profile_image_version: u64,
 }
 
 impl Service {
@@ -241,6 +260,8 @@ impl Service {
             sync_loop: None,
             sync_hints: None,
             sync_shutdown: None,
+            account_inflight: false,
+            profile_image_version: 0,
         }
     }
 
@@ -249,8 +270,45 @@ impl Service {
         match msg {
             Internal::Sync(update) => self.apply_sync_update(update).await,
             Internal::Login(event) => self.apply_login_event(event).await,
+            Internal::Account(update) => self.apply_account_update(update).await,
             Internal::LoopExited { generation } => self.on_sync_loop_exited(generation),
         }
+    }
+
+    /// Apply an account fetch result. A stale fallback (or nothing) never
+    /// replaces live values: the two fetches can land out of order when a
+    /// refresh is requested while a fetch is in flight.
+    async fn apply_account_update(&mut self, update: AccountUpdate) {
+        self.account_inflight = false;
+        // Updates from a fetch spawned before a logout must not reappear
+        // on the login screen.
+        if self.state.screen != Screen::Drive {
+            return;
+        }
+        let have_fresh = self.state.account.as_ref().is_some_and(|a| !a.stale);
+        match update {
+            AccountUpdate::Fresh(info) => {
+                let mut new_settings = self.settings.clone();
+                new_settings.account_cache = Some(AccountCache { info: info.clone() });
+                if let Err(e) = crate::settings::save(&new_settings) {
+                    warn!(error = %e, "cannot persist account cache");
+                } else {
+                    self.settings = new_settings;
+                }
+                self.state.account = Some(info);
+            }
+            AccountUpdate::Stale(info) => {
+                if !have_fresh {
+                    self.state.account = Some(info);
+                }
+            }
+            AccountUpdate::None => {
+                if !have_fresh {
+                    self.state.account = None;
+                }
+            }
+        }
+        self.publish_current();
     }
 
     /// Apply a sync status update and republish. Updates from a previous
@@ -376,14 +434,19 @@ impl Service {
         }
     }
 
-    fn publish(&mut self, state: UiState) {
+    fn publish(&mut self, mut state: UiState) {
+        // The avatar is a local preference owned by the settings; stamp it
+        // here so every publish path (including fresh
+        // `UiState { ..Default::default() }` builders such as the logout
+        // reset) carries the current value and change detection sees it.
+        state.profile_image_url = self.profile_image_url();
         if self.last_published.as_ref() == Some(&state) {
             self.state = state;
             return;
         }
         self.state = state.clone();
         self.last_published = Some(state.clone());
-        let _ = self.evt_tx.send(Event::StateChanged(state));
+        let _ = self.evt_tx.send(Event::StateChanged(Box::new(state)));
         let wake = self.wake.lock().ok().and_then(|w| w.clone());
         if let Some(wake) = wake {
             wake();
@@ -449,6 +512,8 @@ impl Service {
                 self.settings = new_settings;
                 self.initialize().await;
             }
+            Command::SetProfileImage(path) => self.set_profile_image(&path),
+            Command::RemoveProfileImage => self.remove_profile_image(),
             Command::SetPair { local, remote } => self.set_pair(&local, &remote).await,
             Command::SyncNow => {
                 if let Some(hints) = &self.sync_hints {
@@ -462,10 +527,13 @@ impl Service {
             Command::SetAutostart(enabled) => self.set_autostart(enabled),
             Command::CheckCli => self.check_cli().await,
             Command::ClearError => {
-                if self.state.error.take().is_some() {
+                let had_error = self.state.error.take().is_some();
+                let had_profile_error = self.state.profile_error.take().is_some();
+                if had_error || had_profile_error {
                     self.publish(self.state.clone());
                 }
             }
+            Command::RefreshAccount => self.refresh_account(),
             Command::Shutdown => {
                 self.abort_login();
                 self.stop_sync_loop().await;
@@ -599,6 +667,8 @@ impl Service {
         self.state.busy = false;
         self.state.error = None;
         self.state.login_url = None;
+        self.state.account = None;
+        self.refresh_account();
         self.sync = SyncState::default();
         self.sync.autostart = crate::xdg::autostart_entry_exists();
         match (
@@ -666,6 +736,26 @@ impl Service {
         ));
     }
 
+    /// Spawn an account dashboard fetch pass; the result arrives as
+    /// [`Internal::Account`]. The task is read-only on the session: it
+    /// never refreshes tokens, so it cannot interfere with the CLI. At
+    /// most one pass runs at a time; rapid "Show window" clicks while a
+    /// fetch is in flight are ignored.
+    #[doc(hidden)]
+    pub fn refresh_account(&mut self) {
+        if self.account_inflight {
+            return;
+        }
+        let Some(cli) = self.cli.clone() else {
+            debug!("CLI not ready; skipping account fetch");
+            return;
+        };
+        self.account_inflight = true;
+        let cache = self.settings.account_cache.clone();
+        let internal = self.internal_tx.clone();
+        tokio::spawn(account::account_task(cli, cache, internal));
+    }
+
     #[doc(hidden)]
     pub fn cancel_login(&mut self) {
         self.abort_login();
@@ -685,6 +775,18 @@ impl Service {
         if let Some(cli) = self.cli.clone() {
             if let Err(e) = cli.logout().await {
                 warn!(error = %e, "logout");
+            }
+        }
+        // Drop the cached account data: it belongs to the signed-out
+        // account and must not leak into a different account's session.
+        self.account_inflight = false;
+        if self.settings.account_cache.is_some() {
+            let mut new_settings = self.settings.clone();
+            new_settings.account_cache = None;
+            if let Err(e) = crate::settings::save(&new_settings) {
+                warn!(error = %e, "cannot clear account cache on logout");
+            } else {
+                self.settings = new_settings;
             }
         }
         self.publish(login_reset_state(&self.state));
@@ -947,6 +1049,77 @@ impl Service {
         }
         self.sync.autostart = enabled;
         self.publish_current();
+    }
+
+    /// Install a picked profile image and persist its path in the settings.
+    /// The image is staged first, settings are saved, and only then the
+    /// previous avatar is replaced, so a save failure never leaves the
+    /// settings pointing at a deleted file.
+    #[doc(hidden)]
+    pub fn set_profile_image(&mut self, path: &str) {
+        let src = crate::url::to_path_or_raw(path);
+        let staged = match crate::profile::stage(&src) {
+            Ok(staged) => staged,
+            Err(message) => {
+                self.set_profile_error(message);
+                return;
+            }
+        };
+        let mut new_settings = self.settings.clone();
+        new_settings.profile_image_ext = Some(staged.extension().to_string());
+        if let Err(e) = crate::settings::save(&new_settings) {
+            staged.cleanup();
+            self.set_profile_error(format!("Cannot save settings: {e}"));
+            return;
+        }
+        self.settings = new_settings;
+        if let Err(message) = crate::profile::commit(&staged) {
+            self.set_profile_error(message);
+            return;
+        }
+        // The path is usually the same on every pick, so bump the
+        // version to make the published state change and the UI reload
+        // the image.
+        self.state.profile_error = None;
+        self.profile_image_version = self.profile_image_version.wrapping_add(1);
+        self.publish_current();
+    }
+
+    /// Remove the installed profile image and clear it from the settings.
+    /// Settings are saved before the files go, so a save failure leaves
+    /// the avatar and the settings consistent.
+    #[doc(hidden)]
+    pub fn remove_profile_image(&mut self) {
+        let mut new_settings = self.settings.clone();
+        new_settings.profile_image_ext = None;
+        if let Err(e) = crate::settings::save(&new_settings) {
+            self.set_profile_error(format!("Cannot save settings: {e}"));
+            return;
+        }
+        self.settings = new_settings;
+        crate::profile::remove();
+        // Bump so the published state changes and the UI drops the image.
+        self.state.profile_error = None;
+        self.profile_image_version = self.profile_image_version.wrapping_add(1);
+        self.publish_current();
+    }
+
+    /// Record a profile image operation failure and republish.
+    #[doc(hidden)]
+    pub fn set_profile_error(&mut self, message: impl Into<String>) {
+        self.state.profile_error = Some(message.into());
+        self.publish_current();
+    }
+
+    /// The avatar as a ready `file://` URL with the install generation
+    /// in the query, so the UI reloads the same path on every pick.
+    /// Percent-encoding happens here, in one place, instead of QML
+    /// string building.
+    fn profile_image_url(&self) -> Option<String> {
+        let ext = self.settings.profile_image_ext.as_deref()?;
+        let path = crate::profile::avatar_path(ext);
+        let encoded = crate::url::percent_encode_path(&path.display().to_string());
+        Some(format!("file://{encoded}?v={}", self.profile_image_version))
     }
 }
 

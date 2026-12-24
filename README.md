@@ -15,12 +15,11 @@ sync engine, the tray indicator, and the GUI.
 
 ## Screenshots
 
-The sign-in view: the whole login flow is handled by the official
-command-line client (browser-based sign-in, session stored in the
-system keyring).
+![CLI view](resources/screenshots/cli-view.png)
 
 ![Sign-in view](resources/screenshots/sign-in.png)
-![CLI view](resources/screenshots/cli-view.png)
+
+![Main view](resources/screenshots/main.png)
 
 ## Features
 
@@ -44,6 +43,19 @@ system keyring).
   settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; while idle the polling backs off from 10 s to 5 min, doubling after each clean pass and resetting on local events.
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
+- **Account dashboard** in the sync window: signed-in account, plan,
+  and cloud storage usage. Fetched read-only from Proton's user endpoint
+  with the CLI's stored access token (never refreshes tokens itself, so
+  it can never invalidate the CLI's session); refreshed on the tray
+  menu's "Show window". See `docs/account-dashboard.md`.
+- **Profile image** for the account, shown in the profile circle at the
+  sync window's top-right corner: pick a PNG or JPEG (validated, up to
+  10 MiB), stored locally as `~/.config/rusty-drive/avatar.png|jpg`.
+  The popup behind the circle also hosts Start at login, the image
+  picker, and Sign out.
+
+See [PRIVACY.md](PRIVACY.md) for exactly what personal data the app
+stores locally and transmits.
 
 ## Installing
 
@@ -141,8 +153,9 @@ RD_REAL_CLI=1 cargo test -p rusty-drive-sync --test real_engine -- --ignored --n
 
 | Path | What it is |
 |---|---|
-| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root |
-| `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the status view |
+| `~/.config/rusty-drive/config.json` | App settings: CLI path override, local root, remote root, profile image path |
+| `~/.config/rusty-drive/avatar.png` (or `.jpg`) | Profile image picked with "Add profile image" in the account popup |
+| `~/.config/autostart/rusty-drive.desktop` | Only if "Start at login" is enabled in the account popup |
 | `~/.local/state/rusty-drive/pairs/<hash>/state.db` | **Sync baseline** for one local⇄remote pair (the hash identifies the pair). Records what both sides looked like after the last verified operation: this is what prevents echo loops and makes deletes safe |
 | `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient download staging (files land here, then move into place atomically; emptied after each batch) |
 | `~/.local/state/rusty-drive/pairs/<hash>/quarantine/` | Fallback trash, used only when the system (XDG) trash is unavailable |
@@ -171,7 +184,8 @@ migrated to `~/.local/state/...` and removed on first run.
 # 2. Remove the account session from your keyring:
 proton-drive auth logout
 
-# 3. Remove everything the app created:
+# 3. Remove everything the app created (the profile image
+#    ~/.config/rusty-drive/avatar.png|jpg is removed with this):
 rm -rf ~/.config/rusty-drive \
        ~/.local/state/rusty-drive \
        ~/.cache/rustydrive

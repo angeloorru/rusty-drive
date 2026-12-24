@@ -16,6 +16,7 @@ tokio.workspace = true
 tracing.workspace = true
 libc.workspace = true
 zbus.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

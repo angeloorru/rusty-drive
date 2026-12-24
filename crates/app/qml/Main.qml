@@ -41,15 +41,15 @@ ApplicationWindow {
         interval: 0
         repeat: false
         onTriggered: {
-            var allOk = true
-            var views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
-            for (var i = 0; i < views.length; i++) {
-                var obj = views[i].createObject(window, {})
+            window.smokeAllOk = true
+            const views = [cliMissingComp, keyringHelpComp, loginComp, driveComp]
+            for (let i = 0; i < views.length; i++) {
+                const obj = views[i].createObject(window, {})
                 if (obj) {
                     obj.destroy()
                 } else {
                     console.error("views smoke: component " + i + " failed to create")
-                    allOk = false
+                    window.smokeAllOk = false
                 }
             }
             // The busy + error variant exercises the waiting panel,
@@ -59,16 +59,78 @@ ApplicationWindow {
                                 cli_version: "0.9.0", cli_tested: "0.9.0",
                                 cli_freshness: "current",
                                 sync: { status: "unconfigured" } }
-            var busyObj = loginComp.createObject(window, {})
+            const busyObj = loginComp.createObject(window, {})
             if (busyObj) {
                 busyObj.destroy()
             } else {
                 console.error("views smoke: busy login view failed to create")
-                allOk = false
+                window.smokeAllOk = false
             }
+            // The status card variants exercise the state-derived
+            // bindings (spinner, check, problem headings, path line)
+            // plus the paused restore row and the profile popup. The
+            // first pass uses the account-carrying state so the avatar
+            // circle and the popup contents get exercised (the image
+            // path is empty, so the silhouette fallback is exercised);
+            // the rest stay account-less (the popup must tolerate a
+            // missing account).
+            const driveStates = [
+                { status: "syncing", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", last_result: "Scanning…" },
+                { status: "paused", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", emptied: true,
+                  last_result: "Local folder is empty" },
+                { status: "offline", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", last_result: "Offline" }
+            ]
+            window.appState = window.smokeAccountState
+            const accountObj = driveComp.createObject(window, {})
+            if (accountObj) {
+                accountObj.destroy()
+            } else {
+                console.error("views smoke: account drive state failed to create")
+                window.smokeAllOk = false
+            }
+            for (let d = 0; d < driveStates.length; d++) {
+                window.appState = { sync: driveStates[d] }
+                const driveObj = driveComp.createObject(window, {})
+                if (driveObj) {
+                    driveObj.destroy()
+                } else {
+                    console.error("views smoke: drive state " + d + " failed to create")
+                    window.smokeAllOk = false
+                }
+            }
+            // A ThemeButton with text must size itself: the zero-width
+            // regression is invisible to creation checks alone.
+            const smokeBtn = Qt.createComponent("ThemeButton.qml")
+                .createObject(window, { text: "smoke button" })
+            if (smokeBtn && smokeBtn.implicitWidth > 0 && smokeBtn.width > 0) {
+                smokeBtn.destroy()
+            } else {
+                console.error("views smoke: ThemeButton has no implicit width")
+                window.smokeAllOk = false
+                if (smokeBtn)
+                    smokeBtn.destroy()
+            }
+            smokePopupCheck.start()
+        }
+    }
+
+    // Opens and closes the profile popup against the account-carrying
+    // state, then finishes the smoke run. Runs on a delay instead of the
+    // zero timer: opening during startup's first frames hangs on Qt 6.10.
+    Timer {
+        id: smokePopupCheck
+        interval: 500
+        repeat: false
+        onTriggered: {
+            window.appState = window.smokeAccountState
+            profilePopup.open()
+            profilePopup.close()
             window.appState = {}
-            console.log(allOk ? "views smoke OK" : "views smoke FAILED")
-            Qt.exit(allOk ? 0 : 1)
+            console.log(window.smokeAllOk ? "views smoke OK" : "views smoke FAILED")
+            Qt.exit(window.smokeAllOk ? 0 : 1)
         }
     }
 
@@ -88,6 +150,21 @@ ApplicationWindow {
     // Close-to-tray: closing hides; only an explicit quit really quits.
     property bool quitFlag: false
     property bool syncHideDone: false
+    // Smoke-test bookkeeping: verdict and the account-carrying drive
+    // state for the popup check.
+    property bool smokeAllOk: true
+    property var smokeAccountState: ({
+        sync: { status: "running", settled: true, local_root: "/home/ao/Drive",
+                remote_root: "/my-files", last_result: "Up to date",
+                autostart: true },
+        account: { display_name: "Ao", email: "ao@proton.me",
+                   plan: "Proton Free", used_space: 1288490189,
+                   max_space: 5368709120, stale: false, updated_at: 0 },
+        // A real tiny PNG written by main.rs in smoke mode, so the
+        // avatar exercises the Image/Canvas path, not just the
+        // silhouette fallback.
+        profile_image_url: "file:///tmp/rd-smoke-avatar.png"
+    })
     // Parsed state shared with the child views, parsed once per update.
     property var appState: ({})
 
@@ -102,6 +179,12 @@ ApplicationWindow {
         readonly property color card: window.palette.base
         readonly property color border: Qt.rgba(window.palette.mid.r, window.palette.mid.g,
                                                 window.palette.mid.b, 0.4)
+        // Borders on controls and popup separators: palette.mid is too
+        // bright on dark backgrounds (reads as a white line), so dark
+        // mode gets a mid-gray instead.
+        readonly property color controlBorder: dark
+            ? Qt.rgba(muted.r, muted.g, muted.b, 0.6)
+            : border
         readonly property color error: dark ? "#f2b8b5" : "#b3261e"
         readonly property color ok: dark ? "#a5d6a7" : "#1e7d32"
         readonly property color warn: dark ? "#e6c35c" : "#8a6d00"
@@ -118,7 +201,14 @@ ApplicationWindow {
         readonly property color selectionText: "#ffffff"
     }
 
-    onCurrentScreenChanged: setSourceByScreen()
+    onCurrentScreenChanged: {
+        // The profile popup belongs to the drive screen: signing out
+        // (or any other screen switch) must not leave it floating over
+        // the next screen.
+        if (window.currentScreen !== "drive" && profilePopup.opened)
+            profilePopup.close()
+        setSourceByScreen()
+    }
 
     onClosing: (close) => {
         if (!window.quitFlag) {
@@ -133,7 +223,7 @@ ApplicationWindow {
     }
 
     function updateState() {
-        var s = JSON.parse(controller.stateJson || '{}')
+        const s = JSON.parse(controller.stateJson || '{}')
         window.appState = s
         if (s.screen && s.screen !== window.currentScreen)
             window.currentScreen = s.screen
@@ -251,6 +341,39 @@ ApplicationWindow {
             appController: controller
             appState: window.appState
             theme: window.theme
+            onAccountRequested: profilePopup.open()
         }
     }
+
+
+    // Bottom-left of the avatar circle in window coordinates, mapped
+    // here because the window is reliable at this scope (the popup's
+    // own window lookup is not); falls back to the window's top-right
+    // corner when the drive view is not loaded (smoke runs).
+    property point popupAnchor: {
+        const view = screenLoader.item
+        if (view && view.avatarCircle)
+            return view.avatarCircle.mapToItem(window.contentItem, 0,
+                                                view.avatarCircle.height)
+        return Qt.point(window.width - 12, 12)
+    }
+
+    // Profile popup, opened by the avatar circle in the drive view.
+    // Lives at window level on purpose (see ProfilePopup.qml: the Qt
+    // 6.10 popup-in-Loader hang), wired to the controller here.
+    ProfilePopup {
+        id: profilePopup
+        theme: window.theme
+        controller: controller
+        appState: window.appState
+        driveScreenActive: window.currentScreen === "drive"
+        anchorBottomLeft: window.popupAnchor
+        anchorWidth: screenLoader.item && screenLoader.item.avatarCircle
+            ? screenLoader.item.avatarCircle.width : 44
+        onBrowseProfileImageRequested: controller.browseProfileImage()
+        onRemoveProfileImageRequested: controller.removeProfileImage()
+        onAutostartToggled: (value) => controller.setAutostart(value)
+        onSignOutRequested: controller.signOut()
+    }
+
 }

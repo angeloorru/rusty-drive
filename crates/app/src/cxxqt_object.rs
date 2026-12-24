@@ -107,6 +107,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "browseCliBinary"]
         fn browse_cli_binary(self: Pin<&mut AppController>);
+        /// Open the OS image picker to choose a profile image (avatar).
+        #[qinvokable]
+        #[cxx_name = "browseProfileImage"]
+        fn browse_profile_image(self: Pin<&mut AppController>);
+        /// Remove the installed profile image.
+        #[qinvokable]
+        #[cxx_name = "removeProfileImage"]
+        fn remove_profile_image(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "syncNow"]
@@ -127,6 +135,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearError"]
         fn clear_error(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshAccount"]
+        fn refresh_account(self: Pin<&mut AppController>);
 
         // ---- Tray-driven window events ----
 
@@ -178,6 +190,9 @@ pub struct AppControllerRust {
     /// confirmed shutdown by then (or died), the controller quits anyway.
     quit_deadline: Option<Instant>,
     /// Folder returned by the OS picker (backing field of `pickedFolder`).
+    /// Which command a drained outcome routes to: Folder (or None) sets
+    /// `pickedFolder`, File sends `SetCliPath`, Image sends
+    /// `SetProfileImage`.
     picked_folder: cxx_qt_lib::QString,
     /// Error from the last picker attempt (backing field of `pickerError`).
     picker_error: cxx_qt_lib::QString,
@@ -186,7 +201,7 @@ pub struct AppControllerRust {
     picker_open: bool,
     /// What the dialog currently open asks for; the drained outcome is
     /// routed to `pickedFolder` (Folder) or straight to the service
-    /// (`SetCliPath`, File).
+    /// (`SetCliPath` for File, `SetProfileImage` for Image).
     pending_pick: Option<crate::picker::PickKind>,
     /// Smoke-test mode (backing field of `smokeViews`).
     smoke_views: bool,
@@ -336,17 +351,25 @@ impl qobject::AppController {
         self.as_mut().set_picker_open(false);
         let kind = self.as_mut().rust_mut().pending_pick.take();
         if let Some(path) = picked {
+            // Exhaustive: every kind routes somewhere on purpose. A
+            // picked CLI binary applies immediately, like the old Qt
+            // file dialog did; a picked image installs as the profile
+            // image; a picked folder waits in `pickedFolder` for the
+            // pair form.
             match kind {
-                // A picked CLI binary applies immediately, like the old
-                // Qt file dialog did; a picked folder waits in
-                // `pickedFolder` for the pair form.
                 Some(crate::picker::PickKind::File) => {
                     self.as_mut()
                         .rust_mut()
                         .service
                         .send(Command::SetCliPath(path));
                 }
-                _ => {
+                Some(crate::picker::PickKind::Image) => {
+                    self.as_mut()
+                        .rust_mut()
+                        .service
+                        .send(Command::SetProfileImage(path));
+                }
+                Some(crate::picker::PickKind::Folder) | None => {
                     self.as_mut()
                         .set_picked_folder(cxx_qt_lib::QString::from(&path));
                 }
@@ -361,7 +384,17 @@ impl qobject::AppController {
     fn drain_tray_events(self: &mut Pin<&mut Self>) {
         for ev in tray::drain_events() {
             match ev {
-                TrayEvent::Activated | TrayEvent::ShowWindow => {
+                // The menu action is an explicit "show me the status":
+                // freshen the account dashboard along with it. A plain
+                // left click just restores the window.
+                TrayEvent::ShowWindow => {
+                    self.as_mut()
+                        .rust_mut()
+                        .service
+                        .send(Command::RefreshAccount);
+                    self.as_mut().show_window_requested();
+                }
+                TrayEvent::Activated => {
                     self.as_mut().show_window_requested();
                 }
                 TrayEvent::SyncNow => {
@@ -417,7 +450,7 @@ impl qobject::AppController {
         let mut shutdown_complete = false;
         for event in events {
             match event {
-                service::Event::StateChanged(s) => new_state = Some(s),
+                service::Event::StateChanged(s) => new_state = Some(*s),
                 service::Event::ShutdownComplete => shutdown_complete = true,
             }
         }
@@ -486,6 +519,20 @@ impl qobject::AppController {
     /// flow the old Qt file dialog had).
     pub fn browse_cli_binary(mut self: Pin<&mut Self>) {
         self.as_mut().open_picker(crate::picker::PickKind::File);
+    }
+
+    /// Open the OS image picker for the profile avatar; the picked path is
+    /// sent as `SetProfileImage`.
+    pub fn browse_profile_image(mut self: Pin<&mut Self>) {
+        self.as_mut().open_picker(crate::picker::PickKind::Image);
+    }
+
+    /// Remove the installed profile image.
+    pub fn remove_profile_image(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::RemoveProfileImage);
     }
 
     /// Shared picker launcher: one dialog at a time; the drained outcome
@@ -561,5 +608,12 @@ impl qobject::AppController {
 
     pub fn clear_error(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::ClearError);
+    }
+
+    pub fn refresh_account(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::RefreshAccount);
     }
 }

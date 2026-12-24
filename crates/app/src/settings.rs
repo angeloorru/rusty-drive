@@ -1,9 +1,21 @@
 //! Minimal persistent settings (XDG config directory). Credentials are
 //! never stored locally. Sessions live in the CLI's OS keyring.
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::uistate::AccountUi;
+
+/// Last successfully fetched account data, kept for the stale fallback
+/// when the live fetch fails (e.g. the access token expired and the CLI
+/// has not refreshed it yet). The timestamp lives in
+/// [`AccountUi::updated_at`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCache {
+    pub info: AccountUi,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
@@ -13,19 +25,42 @@ pub struct Settings {
     pub local_root: Option<String>,
     /// Remote sync root (a Rusty Drive folder path, e.g. "/my-files").
     pub remote_root: Option<String>,
+    #[serde(default)]
+    pub account_cache: Option<AccountCache>,
+    /// Installed avatar extension ("png" or "jpg"); the path itself is
+    /// derived from the config dir at publish time. Older configs stored
+    /// a full path under `profile_image`; the alias reads it and `load`
+    /// normalizes it to the extension.
+    #[serde(default, alias = "profile_image")]
+    pub profile_image_ext: Option<String>,
 }
 
 fn config_path() -> PathBuf {
-    crate::xdg::config_dir()
-        .join("rusty-drive")
-        .join("config.json")
+    crate::xdg::app_config_dir().join("config.json")
+}
+
+/// Reduce a stored avatar value to its extension: accepts "png"/"jpg"
+/// directly, and full paths like ".../avatar.png" from older configs.
+fn normalize_avatar_ext(value: Option<String>) -> Option<String> {
+    let value = value?;
+    if matches!(value.as_str(), "png" | "jpg") {
+        return Some(value);
+    }
+    match value.rsplit('.').next() {
+        Some("png") => Some("png".into()),
+        Some("jpg" | "jpeg") => Some("jpg".into()),
+        _ => None,
+    }
 }
 
 pub fn load() -> Settings {
     let path = config_path();
     match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(settings) => settings,
+        Ok(text) => match serde_json::from_str::<Settings>(&text) {
+            Ok(mut settings) => {
+                settings.profile_image_ext = normalize_avatar_ext(settings.profile_image_ext);
+                settings
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -62,8 +97,17 @@ pub fn save(settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Write to a temp file and rename for atomicity.
+    // Write to a temp file and rename for atomicity. The file is 0600:
+    // it holds the account email and the folder paths, which other
+    // local users have no business reading.
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    use std::io::Write;
+    file.write_all(serde_json::to_string_pretty(settings)?.as_bytes())?;
     std::fs::rename(&tmp, &path)
 }
