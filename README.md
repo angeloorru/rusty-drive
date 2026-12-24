@@ -19,6 +19,8 @@ sync engine, the tray indicator, and the GUI.
 
 ![Sign-in view](resources/screenshots/sign-in.png)
 
+![Main view](resources/screenshots/main.png)
+
 ## Features
 
 - **Two-way sync** of a local folder with any cloud folder (or the
@@ -46,6 +48,11 @@ sync engine, the tray indicator, and the GUI.
   with the CLI's stored access token (never refreshes tokens itself, so
   it can never invalidate the CLI's session); refreshed on the tray
   menu's "Show window". See `docs/account-dashboard.md`.
+- **Profile image** for the account, shown in the profile circle at the
+  sync window's top-right corner: pick a PNG or JPEG (validated, up to
+  10 MiB), stored locally as `~/.config/rusty-drive/avatar.png|jpg`.
+  The popup behind the circle also hosts Start at login, the image
+  picker, and Sign out.
 
 ## Installing
 
@@ -174,7 +181,8 @@ migrated to `~/.local/state/...` and removed on first run.
 # 2. Remove the account session from your keyring:
 proton-drive auth logout
 
-# 3. Remove everything the app created:
+# 3. Remove everything the app created (the profile image
+#    ~/.config/rusty-drive/avatar.png|jpg is removed with this):
 rm -rf ~/.config/rusty-drive \
        ~/.local/state/rusty-drive \
        ~/.cache/rustydrive
