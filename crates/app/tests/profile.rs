@@ -35,8 +35,10 @@ fn avatar_dir(temp: &Path) -> std::path::PathBuf {
     temp.join("rusty-drive")
 }
 
-const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-const JPEG_BYTES: &[u8] = b"\xff\xd8\xffrest";
+/// Structurally valid PNG head: signature + IHDR chunk header.
+const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRrest";
+/// Structurally valid JPEG head: SOI + APP0 segment marker.
+const JPEG_BYTES: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIFrest";
 
 /// A valid PNG under `dir`, returning its path.
 fn png_at(dir: &Path, name: &str) -> std::path::PathBuf {

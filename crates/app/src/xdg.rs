@@ -22,6 +22,11 @@ pub fn state_dir() -> PathBuf {
         .join("rusty-drive")
 }
 
+/// App config directory (~/.config/rusty-drive).
+pub fn app_config_dir() -> PathBuf {
+    config_dir().join("rusty-drive")
+}
+
 /// XDG autostart desktop entry path.
 pub fn autostart_entry() -> PathBuf {
     config_dir().join("autostart").join("rusty-drive.desktop")

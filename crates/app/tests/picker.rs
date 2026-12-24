@@ -65,6 +65,9 @@ fn image_picks_send_typed_filters() {
                 (0u32, "*.png".to_string()),
                 (0u32, "*.jpg".to_string()),
                 (0u32, "*.jpeg".to_string()),
+                (0u32, "*.PNG".to_string()),
+                (0u32, "*.JPG".to_string()),
+                (0u32, "*.JPEG".to_string()),
             ],
         )]
     );

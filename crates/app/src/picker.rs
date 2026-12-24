@@ -68,12 +68,17 @@ pub fn portal_open_options(kind: PickKind) -> HashMap<&'static str, Value<'stati
     if kind == PickKind::Image {
         // FileChooser `filters`: a(sa(us)) -- (label, [(type, pattern)]),
         // type 0 = glob. zvariant derives the signature from these types.
+        // Both lowercase and uppercase globs: validation accepts
+        // .PNG/.JPG/.JPEG, and some backends match globs case-sensitively.
         let filters: Vec<(String, Vec<(u32, String)>)> = vec![(
             "Images".to_string(),
             vec![
                 (0u32, "*.png".to_string()),
                 (0u32, "*.jpg".to_string()),
                 (0u32, "*.jpeg".to_string()),
+                (0u32, "*.PNG".to_string()),
+                (0u32, "*.JPG".to_string()),
+                (0u32, "*.JPEG".to_string()),
             ],
         )];
         options.insert("filters", Value::from(filters));

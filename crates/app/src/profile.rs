@@ -1,15 +1,52 @@
 //! Profile image (avatar) handling: validate a picked PNG/JPEG file and
-//! install a copy in the app config directory.
+//! install a copy in the app config directory. The source is opened once
+//! and read fully into memory (bounded by the size cap) so validation and
+//! copy see the same bytes, and the copy lands in a mode-0600 temp file
+//! created with `create_new` (no symlink following). Installation is
+//! split into stage and commit so callers can persist settings before
+//! the previous avatar is replaced.
 
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Largest accepted profile image (10 MiB).
+#[doc(hidden)]
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
 const AVATAR_NAMES: [&str; 3] = ["avatar.png", "avatar.jpg", "avatar.jpeg"];
+
+/// A validated copy staged at `avatar.tmp`, waiting to be committed.
+pub struct StagedImage {
+    tmp: PathBuf,
+    dest: PathBuf,
+}
+
+impl StagedImage {
+    /// Final installed path (`avatar.png` or `avatar.jpg`).
+    pub fn dest(&self) -> &Path {
+        &self.dest
+    }
+
+    /// Remove the staged copy; used when settings cannot be saved.
+    pub fn cleanup(&self) {
+        match std::fs::remove_file(&self.tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                path = %self.tmp.display(),
+                "cannot remove the staged profile image"
+            ),
+        }
+    }
+}
+
+fn read_error(e: std::io::Error) -> String {
+    format!("Cannot read the profile image: {e}")
+}
 
 /// Canonical extension for an allowed image path ("png" or "jpg").
 fn canonical_extension(path: &Path) -> Option<&'static str> {
@@ -20,43 +57,50 @@ fn canonical_extension(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Does `src` start with `magic`?
-fn has_magic(src: &Path, magic: &[u8]) -> Result<bool, String> {
-    let mut file =
-        std::fs::File::open(src).map_err(|e| format!("Cannot read the profile image: {e}"))?;
-    let mut buf = [0u8; 8];
-    let mut filled = 0;
-    while filled < magic.len() {
-        let n = file
-            .read(&mut buf[filled..])
-            .map_err(|e| format!("Cannot read the profile image: {e}"))?;
-        if n == 0 {
-            return Ok(false);
-        }
-        filled += n;
-    }
-    Ok(&buf[..magic.len()] == magic)
-}
-
 fn avatar_dir() -> PathBuf {
-    crate::xdg::config_dir().join("rusty-drive")
+    crate::xdg::app_config_dir()
 }
 
-/// Validate `src` as a PNG/JPEG image (extension, magic bytes, <= 10 MiB)
-/// and copy it into the config directory as `avatar.png` / `avatar.jpg`,
-/// replacing any previous avatar. Returns the absolute installed path.
-pub fn install(src: &Path) -> Result<PathBuf, String> {
+/// Does the byte head look like a real image of the given kind? Beyond
+/// the magic bytes, PNG must start with an IHDR chunk and JPEG must
+/// carry an APP0 or SOF segment marker near the start, so a file that
+/// only starts with the magic bytes (undecodable) is rejected here.
+fn looks_like(bytes: &[u8], ext: &str) -> bool {
+    if ext == "png" {
+        // Signature (8) + chunk length (4) + chunk type (4) = IHDR at 12.
+        bytes.starts_with(PNG_MAGIC) && bytes.len() >= 16 && &bytes[12..16] == b"IHDR"
+    } else {
+        bytes.starts_with(JPEG_MAGIC)
+            && bytes
+                .windows(2)
+                .take(64)
+                .any(|w| w[0] == 0xFF && (w[1] == 0xE0 || (0xC0..=0xCF).contains(&w[1])))
+    }
+}
+
+/// Validate `src` as a PNG/JPEG image (extension, magic bytes plus
+/// minimal structure, <= 10 MiB) and copy it into the config directory
+/// as `avatar.tmp`, ready to be committed with [`commit`].
+pub fn stage(src: &Path) -> Result<StagedImage, String> {
     let ext = canonical_extension(src)
         .ok_or_else(|| "The profile image must be a PNG or JPEG file.".to_string())?;
-    let meta = std::fs::metadata(src).map_err(|e| format!("Cannot read the profile image: {e}"))?;
+    let file = std::fs::File::open(src).map_err(read_error)?;
+    let meta = file.metadata().map_err(read_error)?;
     if !meta.is_file() {
         return Err("The profile image must be a regular file.".into());
     }
     if meta.len() > MAX_BYTES {
         return Err("The profile image must be 10 MiB or smaller.".into());
     }
-    let magic = if ext == "png" { PNG_MAGIC } else { JPEG_MAGIC };
-    if !has_magic(src, magic)? {
+    // One open, one read: validation and copy operate on the same bytes.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("The profile image must be 10 MiB or smaller.".into());
+    }
+    if !looks_like(&bytes, ext) {
         return Err(if ext == "png" {
             "The selected file is not a PNG image.".into()
         } else {
@@ -72,22 +116,38 @@ pub fn install(src: &Path) -> Result<PathBuf, String> {
     let dir = std::path::absolute(&dir).unwrap_or(dir);
     let dest = dir.join(format!("avatar.{ext}"));
     let tmp = dir.join("avatar.tmp");
-    // Copy through a temp file and rename: atomic replacement, and safe
-    // when the user re-picks the already installed avatar (copying onto
-    // itself would truncate it).
-    std::fs::copy(src, &tmp).map_err(|e| {
+    // Drop a stale tmp from a crashed run; then create_new refuses
+    // symlinks and pre-existing files (and sets 0600 so the copied
+    // source permissions never leak onto the installed file).
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot prepare the profile image: {e}")),
+    }
+    let mut tmp_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("Cannot prepare the profile image: {e}"))?;
+    if let Err(e) = std::io::Write::write_all(&mut tmp_file, &bytes) {
         let _ = std::fs::remove_file(&tmp);
-        format!("Cannot copy the profile image: {e}")
-    })?;
-    std::fs::rename(&tmp, &dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Cannot copy the profile image: {e}"));
+    }
+    Ok(StagedImage { tmp, dest })
+}
+
+/// Move the staged copy into place and remove any previous avatar under
+/// another extension. The new avatar is already in place even if the
+/// stale cleanup fails.
+pub fn commit(staged: &StagedImage) -> Result<PathBuf, String> {
+    std::fs::rename(&staged.tmp, &staged.dest).map_err(|e| {
+        staged.cleanup();
         format!("Cannot install the profile image: {e}")
     })?;
-    // Drop stale avatars under other extensions; best effort since the
-    // new one is already in place.
     for name in AVATAR_NAMES {
-        let other = dir.join(name);
-        if other == dest {
+        let other = staged.dest.with_file_name(name);
+        if other == staged.dest {
             continue;
         }
         match std::fs::remove_file(&other) {
@@ -96,23 +156,32 @@ pub fn install(src: &Path) -> Result<PathBuf, String> {
             Err(e) => tracing::warn!(
                 error = %e,
                 path = %other.display(),
-                "cannot remove previous profile image"
+                "cannot remove the previous profile image"
             ),
         }
     }
-    Ok(dest)
+    Ok(staged.dest.clone())
+}
+
+/// Validate and install in one step (the convenience path used by
+/// tests; the service stages and commits around its settings save).
+pub fn install(src: &Path) -> Result<PathBuf, String> {
+    let staged = stage(src)?;
+    commit(&staged)
 }
 
 /// Remove the installed avatar file, if any. Best effort: the settings
 /// decide what exists, and a missing file is not an error.
 pub fn remove() {
+    let dir = avatar_dir();
     for name in AVATAR_NAMES {
-        match std::fs::remove_file(avatar_dir().join(name)) {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::warn!(
                 error = %e,
-                path = %name,
+                path = %path.display(),
                 "cannot remove the profile image"
             ),
         }

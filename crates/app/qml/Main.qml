@@ -68,11 +68,13 @@ ApplicationWindow {
             }
             // The status card variants exercise the state-derived
             // bindings (spinner, check, problem headings, path line)
-            // plus the paused restore row and the profile popup.
+            // plus the paused restore row and the profile popup. The
+            // first pass uses the account-carrying state so the avatar
+            // circle and the popup contents get exercised (the image
+            // path is empty, so the silhouette fallback is exercised);
+            // the rest stay account-less (the popup must tolerate a
+            // missing account).
             const driveStates = [
-                { status: "running", settled: true, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", last_result: "Up to date",
-                  autostart: true },
                 { status: "syncing", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", last_result: "Scanning…" },
                 { status: "paused", settled: false, local_root: "/home/ao/Drive",
@@ -81,13 +83,16 @@ ApplicationWindow {
                 { status: "offline", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", last_result: "Offline" }
             ]
+            window.appState = window.smokeAccountState
+            const accountObj = driveComp.createObject(window, {})
+            if (accountObj) {
+                accountObj.destroy()
+            } else {
+                console.error("views smoke: account drive state failed to create")
+                window.smokeAllOk = false
+            }
             for (let d = 0; d < driveStates.length; d++) {
-                // The first state also carries account data and a profile
-                // image path so the avatar circle and the popup contents
-                // get exercised; the rest stay account-less (the popup
-                // must tolerate a missing account).
-                window.appState = d === 0 ? window.smokeAccountState
-                                          : { sync: driveStates[d] }
+                window.appState = { sync: driveStates[d] }
                 const driveObj = driveComp.createObject(window, {})
                 if (driveObj) {
                     driveObj.destroy()
@@ -207,10 +212,6 @@ ApplicationWindow {
         window.appState = s
         if (s.screen && s.screen !== window.currentScreen)
             window.currentScreen = s.screen
-        // The profile popup only exists on the drive screen; close it
-        // on every state update that leaves it.
-        if (window.currentScreen !== "drive" && profilePopup.opened)
-            profilePopup.close()
         // Without a tray the window is the only way back in: keep it up.
         if (!controller.trayAvailable) {
             if (!window.visible) {
@@ -329,11 +330,17 @@ ApplicationWindow {
         }
     }
 
-    // Closes the profile popup once an image install or removal lands:
-    // both bump the state's profile_image_version.
-    property int watchedProfileImageVersion: window.appState
-        ? (window.appState.profile_image_version || 0) : 0
+    // Closes the profile popup once an image install or removal lands
+    // (both bump the state's profile_image_version) or an error arrives
+    // (a failed pick sets state.error, and the status card pill behind
+    // the popup is where it renders).
+    property int watchedProfileImageVersion: (window.appState.profile_image_version || 0)
     onWatchedProfileImageVersionChanged: {
+        if (profilePopup.opened)
+            profilePopup.close()
+    }
+    property string watchedError: (window.appState.error || "")
+    onWatchedErrorChanged: {
         if (profilePopup.opened)
             profilePopup.close()
     }
@@ -346,15 +353,25 @@ ApplicationWindow {
         id: profilePopup
         width: 280
         padding: 14
+        // dim enables the modeless scrim below (without it the
+        // Overlay.modeless item is never created).
+        dim: true
         // A dimming scrim behind the popup. Deliberately non-modal and
         // visible only on the drive screen: if closing ever fails in
         // some environment, the popup can neither block input nor show
-        // anything on other screens.
+        // anything on other screens. It also handles outside clicks
+        // (including re-clicks on the avatar), which the closePolicy
+        // alone gets wrong because the press closes the popup before
+        // the avatar's own click handler runs.
         Overlay.modeless: Rectangle {
             visible: window.currentScreen === "drive"
             color: Qt.rgba(0, 0, 0, 0.35)
+            MouseArea {
+                anchors.fill: parent
+                onClicked: profilePopup.close()
+            }
         }
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnEscape
 
         // Who is signed in; helpers moved here from the old account
         // panel in the status card.
@@ -412,6 +429,7 @@ ApplicationWindow {
                     text: profilePopup.account.display_name
                         || profilePopup.account.email || ""
                     visible: text.length > 0
+                    textFormat: Text.PlainText
                     font.pixelSize: 14
                     font.bold: true
                     color: window.theme.text
@@ -422,6 +440,7 @@ ApplicationWindow {
                     visible: !!profilePopup.account.display_name
                         && !!profilePopup.account.email
                     text: profilePopup.account.email || ""
+                    textFormat: Text.PlainText
                     font.pixelSize: 12
                     color: window.theme.muted
                     wrapMode: Text.WordWrap
@@ -450,6 +469,7 @@ ApplicationWindow {
                     width: parent.width
                     visible: (profilePopup.account.plan || "").length > 0
                     text: profilePopup.account.plan || ""
+                    textFormat: Text.PlainText
                     font.pixelSize: 12
                     color: window.theme.muted
                 }
@@ -458,6 +478,7 @@ ApplicationWindow {
                     text: qsTr("%1 of %2 used")
                         .arg(profilePopup.gib(profilePopup.account.used_space || 0))
                         .arg(profilePopup.gib(profilePopup.account.max_space || 0))
+                    textFormat: Text.PlainText
                     font.pixelSize: 12
                     color: window.theme.muted
                 }
@@ -477,6 +498,7 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     visible: !!profilePopup.account.stale
+                    textFormat: Text.PlainText
                     text: qsTr("Last known values, updated %1").arg(Qt.formatDateTime(new Date((profilePopup.account.updated_at || 0) * 1000), "hh:mm"))
                     font.pixelSize: 12
                     color: window.theme.warn
@@ -504,6 +526,7 @@ ApplicationWindow {
                 width: parent.width
                 visible: controller.pickerError.length > 0
                 text: controller.pickerError
+                textFormat: Text.PlainText
                 font.pixelSize: 12
                 color: window.theme.error
                 wrapMode: Text.WordWrap

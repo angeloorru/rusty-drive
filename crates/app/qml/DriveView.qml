@@ -45,7 +45,7 @@ Item {
     // pending); green check once the state is verified settled.
     property bool showSpinner: !root.isProblem && !root.sync.settled
         && (root.sync.status === "running" || root.sync.status === "syncing")
-    property bool showCheck: !root.isProblem && root.sync.settled
+    property bool showCheck: !root.isProblem && root.sync.settled === true
 
     // The avatar was clicked: Main.qml opens the window-level profile
     // popup. Popups cannot live inside this view (a Qt 6.10 regression
@@ -664,9 +664,10 @@ Item {
                     if (avatarImage.status === Image.Ready) {
                         avatar.everLoaded = true
                         avatarCanvas.requestPaint()
-                    } else if (avatarImage.status === Image.Null) {
-                        // Source removed: drop the old frame so the
-                        // placeholder comes back.
+                    } else if (avatarImage.status === Image.Null
+                            || avatarImage.status === Image.Error) {
+                        // Source removed or undecodable: drop the old
+                        // frame so the placeholder comes back.
                         avatar.everLoaded = false
                     }
                 }
@@ -680,7 +681,7 @@ Item {
                 onClicked: root.accountRequested()
             }
             ToolTip.text: qsTr("Account")
-            ToolTip.visible: avatarMouse.hovered
+            ToolTip.visible: avatarMouse.containsMouse
             ToolTip.delay: 500
         }
     }

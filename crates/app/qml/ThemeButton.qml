@@ -7,14 +7,23 @@ import QtQuick
 Item {
     id: root
     height: 36
+    // Sized from the label so a button without an explicit width still
+    // renders (callers with explicit widths override this).
+    implicitWidth: label.implicitWidth + 32
     property bool primary: false
     property alias text: label.text
     signal clicked()
 
+    // Palette reads are all guarded: the component can be instantiated
+    // outside a window (smoke views, detached overlays).
     readonly property color windowColor: root.Window.window
         ? root.Window.window.palette.window : "#ffffff"
     readonly property color baseColor: root.Window.window
         ? root.Window.window.palette.base : "#ffffff"
+    readonly property color textColor: root.Window.window
+        ? root.Window.window.palette.text : "#000000"
+    readonly property color placeholderColor: root.Window.window
+        ? root.Window.window.palette.placeholderText : Qt.rgba(0, 0, 0, 0.4)
     readonly property bool darkFace:
         (0.299 * windowColor.r + 0.587 * windowColor.g + 0.114 * windowColor.b) < 0.5
     readonly property color accent: root.Window.window
@@ -35,9 +44,8 @@ Item {
     readonly property color borderColor: root.primary
         ? accent
         : (darkFace
-           ? Qt.rgba(root.Window.window.palette.placeholderText.r,
-                     root.Window.window.palette.placeholderText.g,
-                     root.Window.window.palette.placeholderText.b, 0.6)
+           ? Qt.rgba(placeholderColor.r, placeholderColor.g,
+                     placeholderColor.b, 0.6)
            : Qt.rgba(0.62, 0.66, 0.71))
 
     Rectangle {
@@ -57,9 +65,7 @@ Item {
         elide: Text.ElideRight
         color: root.primary
             ? root.accentText
-            : (root.enabled
-               ? root.Window.window.palette.text
-               : root.Window.window.palette.placeholderText)
+            : (root.enabled ? root.textColor : root.placeholderColor)
     }
     MouseArea {
         id: mouseArea

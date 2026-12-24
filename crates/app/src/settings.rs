@@ -32,9 +32,7 @@ pub struct Settings {
 }
 
 fn config_path() -> PathBuf {
-    crate::xdg::config_dir()
-        .join("rusty-drive")
-        .join("config.json")
+    crate::xdg::app_config_dir().join("config.json")
 }
 
 pub fn load() -> Settings {

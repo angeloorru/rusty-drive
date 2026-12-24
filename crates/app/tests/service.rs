@@ -2532,7 +2532,8 @@ async fn account_update_clears_the_in_flight_guard() {
 }
 
 /// Valid PNG bytes for the profile-image tests.
-const PROFILE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+/// Structurally valid PNG head: signature + IHDR chunk header.
+const PROFILE_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRrest";
 
 fn profile_png_at(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
@@ -2596,7 +2597,7 @@ async fn set_profile_image_replaces_a_previous_avatar() {
     let env = base_env(&temp);
     let png = profile_png_at(temp.path(), "pic.png");
     let jpg = temp.path().join("pic.jpg");
-    std::fs::write(&jpg, b"\xff\xd8\xffrest").unwrap();
+    std::fs::write(&jpg, b"\xff\xd8\xff\xe0\x00\x10JFIFrest").unwrap();
 
     let (mut service, evt_rx) = service(&env);
     service
@@ -2683,6 +2684,13 @@ async fn set_profile_image_save_failure_surfaces_error() {
     );
     assert!(state.profile_image.is_none());
     assert!(service.settings.profile_image.is_none());
+    // The staged copy is cleaned up: no avatar files exist on disk.
+    for name in ["avatar.png", "avatar.jpg", "avatar.jpeg", "avatar.tmp"] {
+        assert!(
+            !temp.path().join("rusty-drive").join(name).exists(),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2690,7 +2698,6 @@ async fn profile_image_is_stamped_on_every_publish_and_survives_logout() {
     let _lock = ENV_LOCK.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let env = base_env(&temp);
-    let src = profile_png_at(temp.path(), "pic.png");
     let avatar = std::path::absolute(temp.path().join("rusty-drive/avatar.png")).unwrap();
     rusty_drive::settings::save(&Settings {
         cli_path: None,
@@ -2700,7 +2707,6 @@ async fn profile_image_is_stamped_on_every_publish_and_survives_logout() {
         profile_image: Some(avatar.display().to_string()),
     })
     .unwrap();
-    let _ = src;
 
     let (mut service, evt_rx) = service(&env);
     // Even a plain publish of the default (Loading) state carries the
@@ -2732,7 +2738,6 @@ async fn account_update_keeps_profile_image() {
     let _lock = ENV_LOCK.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let env = base_env(&temp);
-    let src = profile_png_at(temp.path(), "pic.png");
     let avatar = std::path::absolute(temp.path().join("rusty-drive/avatar.png")).unwrap();
     rusty_drive::settings::save(&Settings {
         cli_path: None,
@@ -2742,7 +2747,6 @@ async fn account_update_keeps_profile_image() {
         profile_image: Some(avatar.display().to_string()),
     })
     .unwrap();
-    let _ = src;
 
     let (mut service, evt_rx) = fresh_service(&env);
     service
@@ -2813,4 +2817,38 @@ async fn remove_profile_image_clears_settings_and_publishes() {
     assert!(!installed.exists());
     let settings = rusty_drive::settings::load();
     assert!(settings.profile_image.is_none());
+}
+
+#[tokio::test]
+async fn remove_profile_image_save_failure_keeps_file_and_settings() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(src.display().to_string()))
+        .await;
+    let installed = temp.path().join("rusty-drive/avatar.png");
+    assert!(installed.exists());
+
+    // Squat on the config path so the removal's settings save fails.
+    std::fs::remove_file(temp.path().join("rusty-drive/config.json")).unwrap();
+    std::fs::create_dir_all(temp.path().join("rusty-drive/config.json")).unwrap();
+    service.handle(Command::RemoveProfileImage).await;
+
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Cannot save settings")
+    );
+    assert!(state.profile_image.is_some());
+    // Settings are saved before the files go: the avatar file and the
+    // in-memory settings stay consistent on a save failure.
+    assert!(installed.exists());
+    assert!(service.settings.profile_image.is_some());
 }

@@ -190,6 +190,9 @@ pub struct AppControllerRust {
     /// confirmed shutdown by then (or died), the controller quits anyway.
     quit_deadline: Option<Instant>,
     /// Folder returned by the OS picker (backing field of `pickedFolder`).
+    /// Which command a drained outcome routes to: Folder (or None) sets
+    /// `pickedFolder`, File sends `SetCliPath`, Image sends
+    /// `SetProfileImage`.
     picked_folder: cxx_qt_lib::QString,
     /// Error from the last picker attempt (backing field of `pickerError`).
     picker_error: cxx_qt_lib::QString,
@@ -198,7 +201,7 @@ pub struct AppControllerRust {
     picker_open: bool,
     /// What the dialog currently open asks for; the drained outcome is
     /// routed to `pickedFolder` (Folder) or straight to the service
-    /// (`SetCliPath`, File).
+    /// (`SetCliPath` for File, `SetProfileImage` for Image).
     pending_pick: Option<crate::picker::PickKind>,
     /// Smoke-test mode (backing field of `smokeViews`).
     smoke_views: bool,
