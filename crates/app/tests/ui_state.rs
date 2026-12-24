@@ -2,7 +2,7 @@
 
 use rusty_drive::settings::Settings;
 use rusty_drive::uistate::{
-    Screen, SyncPhase, SyncState, SyncStatus, TrayStatus, UiState, tray_status,
+    AccountUi, Screen, SyncPhase, SyncState, SyncStatus, TrayStatus, UiState, tray_status,
 };
 
 #[test]
@@ -19,6 +19,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         cli_checking: true,
         sync: None,
         pair_busy: false,
+        account: None,
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
@@ -56,6 +57,55 @@ fn default_state_is_loading() {
     assert_eq!(state.screen, Screen::Loading);
     assert!(!state.busy);
     assert!(state.error.is_none());
+}
+
+#[test]
+fn account_roundtrips_in_ui_state() {
+    let state = UiState {
+        screen: Screen::Drive,
+        account: Some(AccountUi {
+            email: "me@proton.me".into(),
+            display_name: Some("Me".into()),
+            used_space: 100,
+            max_space: 200,
+            plan: "Proton Unlimited".into(),
+            stale: false,
+            updated_at: Some(1_700_000_000),
+        }),
+        ..UiState::default()
+    };
+    let json = state.to_json();
+    assert!(json.contains("\"email\":\"me@proton.me\""), "json: {json}");
+    assert!(json.contains("\"used_space\":100"), "json: {json}");
+    assert!(json.contains("\"plan\":\"Proton Unlimited\""), "json: {json}");
+    assert!(json.contains("\"stale\":false"), "json: {json}");
+    assert!(json.contains("\"updated_at\":1700000000"), "json: {json}");
+    let parsed: UiState = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.account, state.account);
+}
+
+#[test]
+fn missing_account_is_none_after_roundtrip() {
+    let state = UiState {
+        screen: Screen::Drive,
+        ..UiState::default()
+    };
+    let parsed: UiState = serde_json::from_str(&state.to_json()).unwrap();
+    assert_eq!(parsed.account, None);
+}
+
+#[test]
+fn account_from_core_info_is_fresh() {
+    let ui = AccountUi::from(rusty_drive_core::AccountInfo {
+        email: "me@proton.me".into(),
+        display_name: None,
+        used_space: 1,
+        max_space: 2,
+        plan: "Proton Free".into(),
+    });
+    assert!(!ui.stale);
+    assert_eq!(ui.updated_at, None);
+    assert_eq!(ui.email, "me@proton.me");
 }
 
 #[test]
@@ -221,6 +271,7 @@ fn settings_roundtrip_persists_to_config_dir() {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
+        account_cache: None,
     };
     rusty_drive::settings::save(&settings).unwrap();
     let loaded = rusty_drive::settings::load();

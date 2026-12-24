@@ -126,6 +126,24 @@ pub fn tray_status(state: &UiState) -> Option<TrayStatus> {
     }
 }
 
+/// Account dashboard data (email, plan, storage usage). `stale` marks a
+/// cached fallback: the live fetch failed and the values are the last
+/// known ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUi {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub used_space: u64,
+    pub max_space: u64,
+    pub plan: String,
+    #[serde(default)]
+    pub stale: bool,
+    /// Unix seconds of the successful fetch that produced these values
+    /// (kept on the stale fallback so the UI can show "last updated").
+    #[serde(default)]
+    pub updated_at: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub screen: Screen,
@@ -147,6 +165,24 @@ pub struct UiState {
     /// A SetPair request is running its CLI probes; disable double submits.
     #[serde(default)]
     pub pair_busy: bool,
+    /// Account dashboard panel; None hides it (no session in the keyring,
+    /// or the fetch never succeeded).
+    #[serde(default)]
+    pub account: Option<AccountUi>,
+}
+
+impl From<rusty_drive_core::AccountInfo> for AccountUi {
+    fn from(info: rusty_drive_core::AccountInfo) -> Self {
+        Self {
+            email: info.email,
+            display_name: info.display_name,
+            used_space: info.used_space,
+            max_space: info.max_space,
+            plan: info.plan,
+            stale: false,
+            updated_at: None,
+        }
+    }
 }
 
 impl UiState {

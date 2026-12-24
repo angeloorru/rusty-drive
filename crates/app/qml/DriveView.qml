@@ -406,6 +406,91 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
+                    // Account dashboard: who is signed in, the plan, and
+                    // the cloud storage usage. Hidden when no data is
+                    // available (no keyring session, or the fetch never
+                    // succeeded).
+                    Rectangle {
+                        id: accountPanel
+                        visible: !!root.ui.account
+                        width: parent.width
+                        // Rectangles contribute nothing to the parent
+                        // Column's implicit height, so size it from the
+                        // content like the status card does.
+                        height: accountColumn.implicitHeight + 28
+                        radius: 8
+                        color: theme.hoverBg
+                        border.color: theme.border
+                        border.width: 1
+
+                        property var account: root.ui.account || {}
+                        property real usedFraction: {
+                            var max = account.max_space || 0
+                            if (max <= 0)
+                                return 0
+                            return Math.min(1, Math.max(0, account.used_space / max))
+                        }
+                        function gib(bytes) {
+                            return (bytes / 1073741824).toFixed(1) + " GiB"
+                        }
+
+                        Column {
+                            id: accountColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            SelectableText {
+                                theme: root.theme
+                                width: parent.width
+                                font.bold: true
+                                color: theme.text
+                                text: accountPanel.account.display_name
+                                    ? qsTr("%1 · %2").arg(accountPanel.account.display_name).arg(accountPanel.account.email)
+                                    : accountPanel.account.email || ""
+                            }
+                            SelectableText {
+                                theme: root.theme
+                                width: parent.width
+                                color: theme.muted
+                                font.pixelSize: 12
+                                text: accountPanel.account.plan || ""
+                            }
+                            SelectableText {
+                                theme: root.theme
+                                width: parent.width
+                                color: theme.muted
+                                font.pixelSize: 12
+                                text: qsTr("%1 of %2 used").arg(accountPanel.gib(accountPanel.account.used_space || 0)).arg(accountPanel.gib(accountPanel.account.max_space || 0))
+                            }
+                            // Storage usage bar.
+                            Rectangle {
+                                id: storageBar
+                                width: parent.width
+                                height: 8
+                                radius: 4
+                                color: theme.border
+                                Rectangle {
+                                    height: parent.height
+                                    width: storageBar.width * accountPanel.usedFraction
+                                    radius: 4
+                                    color: theme.accent
+                                }
+                            }
+                            SelectableText {
+                                theme: root.theme
+                                visible: !!accountPanel.account.stale
+                                width: parent.width
+                                color: theme.warn
+                                font.pixelSize: 12
+                                text: qsTr("Last known values, updated %1").arg(Qt.formatDateTime(new Date((accountPanel.account.updated_at || 0) * 1000), "hh:mm"))
+                            }
+                        }
+                    }
+
                     // Local folder scanned empty: ask the user before deleting
                     // anything in the cloud.
                     Row {

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use rusty_drive::service::account::AccountUpdate;
 use rusty_drive::service::login::LoginEvent;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use rusty_drive::service::sync::{
     SyncUpdate, next_idle_interval, pass_outcome, pass_start_update, sync_loop, user_facing_error,
 };
 use rusty_drive::service::*;
-use rusty_drive::settings::Settings;
+use rusty_drive::settings::{AccountCache, Settings};
 use rusty_drive::uistate::{Screen, SyncPhase, SyncStatus, UiState};
 use rusty_drive::url::{file_url_to_path, percent_decode};
 use rusty_drive_core::{RemotePath, SubprocessCli};
@@ -362,7 +363,7 @@ fn last_state(evt_rx: &Receiver<Event>) -> UiState {
     let mut last = None;
     for ev in evt_rx.try_iter() {
         if let Event::StateChanged(s) = ev {
-            last = Some(s);
+            last = Some(*s);
         }
     }
     last.expect("state published")
@@ -372,7 +373,7 @@ fn drain_states(evt_rx: &Receiver<Event>) -> Vec<UiState> {
     evt_rx
         .try_iter()
         .filter_map(|ev| match ev {
-            Event::StateChanged(s) => Some(s),
+            Event::StateChanged(s) => Some(*s),
             Event::ShutdownComplete => None,
         })
         .collect()
@@ -397,6 +398,7 @@ async fn initialize_reaches_drive_with_mock_cli() {
         cli_path: None,
         local_root: Some(temp.path().join("root").display().to_string()),
         remote_root: Some("/my-files".into()),
+        account_cache: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
@@ -585,6 +587,7 @@ async fn begin_login_and_login_task_reach_drive() {
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
+        account_cache: None,
     })
     .unwrap();
     std::fs::create_dir_all(temp.path().join("autostart")).unwrap();
@@ -607,7 +610,7 @@ async fn begin_login_and_login_task_reach_drive() {
         pump_internal(&mut service, &mut internal_rx).await;
         for ev in evt_rx.try_iter() {
             if let Event::StateChanged(s) = ev {
-                last = Some(s);
+                last = Some(*s);
             }
         }
         if last.as_ref().is_some_and(|s| s.screen == Screen::Drive) {
@@ -674,7 +677,7 @@ async fn cancel_login_clears_busy_without_phantom_success() {
         pump_internal(&mut service, &mut internal_rx).await;
         for ev in evt_rx.try_iter() {
             if let Event::StateChanged(s) = ev {
-                state = s;
+                state = *s;
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -682,7 +685,7 @@ async fn cancel_login_clears_busy_without_phantom_success() {
     pump_internal(&mut service, &mut internal_rx).await;
     for ev in evt_rx.try_iter() {
         if let Event::StateChanged(s) = ev {
-            state = s;
+            state = *s;
         }
     }
     assert_eq!(state.screen, Screen::Login, "cancel must not reach Drive");
@@ -973,7 +976,7 @@ async fn service_actor_spawns_runs_and_shuts_down() {
             .drain()
             .into_iter()
             .filter_map(|ev| match ev {
-                Event::StateChanged(s) => Some(s),
+                Event::StateChanged(s) => Some(*s),
                 Event::ShutdownComplete => None,
             })
             .collect();
@@ -1930,6 +1933,7 @@ async fn succeeded_login_without_cli_sets_error() {
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
+        account_cache: None,
     })
     .unwrap();
     let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
@@ -1969,7 +1973,7 @@ async fn pump_until(
         pump_internal(service, internal_rx).await;
         for ev in evt_rx.try_iter() {
             if let Event::StateChanged(s) = ev {
-                last = Some(s);
+                last = Some(*s);
             }
         }
         if last.as_ref().is_some_and(&pred) {
@@ -2098,6 +2102,7 @@ async fn cli_missing_update_relocates_to_new_binary() {
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
+        account_cache: None,
     })
     .unwrap();
     // The service currently runs script A; RD_CLI_PATH now points at B.
@@ -2359,4 +2364,167 @@ async fn sync_loop_coalesces_queued_hints() {
     assert_eq!(settled.generation, 1);
     let _ = shutdown_tx.send(true);
     thread.join().unwrap();
+}
+
+// ---- account dashboard updates ----
+
+fn account_info() -> rusty_drive::uistate::AccountUi {
+    rusty_drive::uistate::AccountUi {
+        email: "me@proton.me".into(),
+        display_name: None,
+        used_space: 100,
+        max_space: 200,
+        plan: "Proton Unlimited".into(),
+        stale: false,
+        updated_at: Some(1_700_000_000),
+    }
+}
+
+fn stale_account() -> rusty_drive::uistate::AccountUi {
+    let mut account = account_info();
+    account.stale = true;
+    account
+}
+
+fn fresh_service(env: &TestEnv) -> (Service, Receiver<Event>) {
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(env);
+    service.state.screen = Screen::Drive;
+    (service, evt_rx)
+}
+
+#[tokio::test]
+async fn account_fresh_update_is_published_and_cached() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = fresh_service(&env);
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Fresh(account_info())))
+        .await;
+    let state = last_state(&evt_rx);
+    assert_eq!(
+        state.account.as_ref().map(|a| a.email.as_str()),
+        Some("me@proton.me")
+    );
+    let settings = rusty_drive::settings::load();
+    assert_eq!(
+        settings.account_cache.as_ref().unwrap().info.email,
+        "me@proton.me"
+    );
+}
+
+#[tokio::test]
+async fn stale_update_does_not_replace_fresh_values() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = fresh_service(&env);
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Fresh(account_info())))
+        .await;
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Stale(stale_account())))
+        .await;
+    let state = last_state(&evt_rx);
+    assert!(!state.account.as_ref().expect("account").stale);
+}
+
+#[tokio::test]
+async fn stale_update_fills_the_panel_when_nothing_is_fresh() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = fresh_service(&env);
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Stale(stale_account())))
+        .await;
+    let state = last_state(&evt_rx);
+    let account = state.account.expect("stale account shown");
+    assert!(account.stale);
+    assert_eq!(account.email, "me@proton.me");
+}
+
+#[tokio::test]
+async fn none_update_hides_the_panel_when_nothing_is_fresh() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = fresh_service(&env);
+    service
+        .apply_internal(Internal::Account(AccountUpdate::None))
+        .await;
+    let state = last_state(&evt_rx);
+    assert_eq!(state.account, None);
+}
+
+#[tokio::test]
+async fn account_update_outside_the_drive_screen_is_dropped() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx) = fresh_service(&env);
+    service.state.screen = Screen::Login;
+    service
+        .apply_internal(Internal::Account(AccountUpdate::Fresh(account_info())))
+        .await;
+    assert!(evt_rx.try_iter().next().is_none(), "no state published");
+    assert_eq!(service.state.account, None);
+}
+
+#[tokio::test]
+async fn logout_clears_the_account_cache() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    // A persisted cache from a previous session.
+    rusty_drive::settings::save(&Settings {
+        cli_path: None,
+        local_root: None,
+        remote_root: None,
+        account_cache: Some(AccountCache {
+            info: rusty_drive::uistate::AccountUi {
+                email: "me@proton.me".into(),
+                display_name: None,
+                used_space: 1,
+                max_space: 2,
+                plan: "Proton Free".into(),
+                stale: false,
+                updated_at: None,
+            },
+        }),
+    })
+    .unwrap();
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.logout().await;
+    let settings = rusty_drive::settings::load();
+    assert!(
+        settings.account_cache.is_none(),
+        "cache cleared on logout"
+    );
+}
+
+#[tokio::test]
+async fn account_refresh_ignored_while_a_fetch_is_in_flight() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.account_inflight = true;
+    // Would spawn a task; the guard must skip it.
+    service.refresh_account();
+    assert!(service.account_inflight, "still marked in flight");
+}
+
+#[tokio::test]
+async fn account_update_clears_the_in_flight_guard() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.state.screen = Screen::Drive;
+    service.account_inflight = true;
+    service
+        .apply_internal(Internal::Account(AccountUpdate::None))
+        .await;
+    assert!(!service.account_inflight, "update clears the guard");
 }

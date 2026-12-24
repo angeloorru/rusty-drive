@@ -17,14 +17,17 @@ use tracing::{debug, error, info, warn};
 
 use rusty_drive_sync::state::StateDb;
 
-use crate::settings::Settings;
+use crate::settings::{AccountCache, Settings};
 use crate::uistate::{Screen, SyncState, SyncStatus, UiState};
 
+#[doc(hidden)]
+pub mod account;
 #[doc(hidden)]
 pub mod login;
 #[doc(hidden)]
 pub mod sync;
 
+use account::AccountUpdate;
 use login::LoginEvent;
 use sync::{Hint, SyncUpdate};
 
@@ -54,12 +57,14 @@ pub enum Command {
     CheckCli,
     /// Clear the last error shown in the UI.
     ClearError,
+    /// Re-fetch the account dashboard panel (tray menu "Show window").
+    RefreshAccount,
     Shutdown,
 }
 
 #[derive(Debug)]
 pub enum Event {
-    StateChanged(UiState),
+    StateChanged(Box<UiState>),
     /// Sent right before the actor exits after `Command::Shutdown`.
     ShutdownComplete,
 }
@@ -71,6 +76,8 @@ pub enum Event {
 pub enum Internal {
     Sync(SyncUpdate),
     Login(LoginEvent),
+    /// Result of an account dashboard fetch pass.
+    Account(AccountUpdate),
     /// The sync loop thread of the given generation has exited (early
     /// init failure or shutdown); the actor drops its hints channel.
     LoopExited {
@@ -221,6 +228,10 @@ pub struct Service {
     /// Shutdown signal for the sync loop.
     #[doc(hidden)]
     pub sync_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// An account dashboard fetch pass is in flight (the next update
+    /// clears it).
+    #[doc(hidden)]
+    pub account_inflight: bool,
 }
 
 impl Service {
@@ -241,6 +252,7 @@ impl Service {
             sync_loop: None,
             sync_hints: None,
             sync_shutdown: None,
+            account_inflight: false,
         }
     }
 
@@ -249,8 +261,47 @@ impl Service {
         match msg {
             Internal::Sync(update) => self.apply_sync_update(update).await,
             Internal::Login(event) => self.apply_login_event(event).await,
+            Internal::Account(update) => self.apply_account_update(update).await,
             Internal::LoopExited { generation } => self.on_sync_loop_exited(generation),
         }
+    }
+
+    /// Apply an account fetch result. A stale fallback (or nothing) never
+    /// replaces live values: the two fetches can land out of order when a
+    /// refresh is requested while a fetch is in flight.
+    async fn apply_account_update(&mut self, update: AccountUpdate) {
+        self.account_inflight = false;
+        // Updates from a fetch spawned before a logout must not reappear
+        // on the login screen.
+        if self.state.screen != Screen::Drive {
+            return;
+        }
+        let have_fresh = self.state.account.as_ref().is_some_and(|a| !a.stale);
+        match update {
+            AccountUpdate::Fresh(info) => {
+                let mut new_settings = self.settings.clone();
+                new_settings.account_cache = Some(AccountCache {
+                    info: info.clone(),
+                });
+                if let Err(e) = crate::settings::save(&new_settings) {
+                    warn!(error = %e, "cannot persist account cache");
+                } else {
+                    self.settings = new_settings;
+                }
+                self.state.account = Some(info);
+            }
+            AccountUpdate::Stale(info) => {
+                if !have_fresh {
+                    self.state.account = Some(info);
+                }
+            }
+            AccountUpdate::None => {
+                if !have_fresh {
+                    self.state.account = None;
+                }
+            }
+        }
+        self.publish_current();
     }
 
     /// Apply a sync status update and republish. Updates from a previous
@@ -383,7 +434,7 @@ impl Service {
         }
         self.state = state.clone();
         self.last_published = Some(state.clone());
-        let _ = self.evt_tx.send(Event::StateChanged(state));
+        let _ = self.evt_tx.send(Event::StateChanged(Box::new(state)));
         let wake = self.wake.lock().ok().and_then(|w| w.clone());
         if let Some(wake) = wake {
             wake();
@@ -466,6 +517,7 @@ impl Service {
                     self.publish(self.state.clone());
                 }
             }
+            Command::RefreshAccount => self.refresh_account(),
             Command::Shutdown => {
                 self.abort_login();
                 self.stop_sync_loop().await;
@@ -599,6 +651,8 @@ impl Service {
         self.state.busy = false;
         self.state.error = None;
         self.state.login_url = None;
+        self.state.account = None;
+        self.refresh_account();
         self.sync = SyncState::default();
         self.sync.autostart = crate::xdg::autostart_entry_exists();
         match (
@@ -666,6 +720,26 @@ impl Service {
         ));
     }
 
+    /// Spawn an account dashboard fetch pass; the result arrives as
+    /// [`Internal::Account`]. The task is read-only on the session: it
+    /// never refreshes tokens, so it cannot interfere with the CLI. At
+    /// most one pass runs at a time; rapid "Show window" clicks while a
+    /// fetch is in flight are ignored.
+    #[doc(hidden)]
+    pub fn refresh_account(&mut self) {
+        if self.account_inflight {
+            return;
+        }
+        let Some(cli) = self.cli.clone() else {
+            debug!("CLI not ready; skipping account fetch");
+            return;
+        };
+        self.account_inflight = true;
+        let cache = self.settings.account_cache.clone();
+        let internal = self.internal_tx.clone();
+        tokio::spawn(account::account_task(cli, cache, internal));
+    }
+
     #[doc(hidden)]
     pub fn cancel_login(&mut self) {
         self.abort_login();
@@ -685,6 +759,18 @@ impl Service {
         if let Some(cli) = self.cli.clone() {
             if let Err(e) = cli.logout().await {
                 warn!(error = %e, "logout");
+            }
+        }
+        // Drop the cached account data: it belongs to the signed-out
+        // account and must not leak into a different account's session.
+        self.account_inflight = false;
+        if self.settings.account_cache.is_some() {
+            let mut new_settings = self.settings.clone();
+            new_settings.account_cache = None;
+            if let Err(e) = crate::settings::save(&new_settings) {
+                warn!(error = %e, "cannot clear account cache on logout");
+            } else {
+                self.settings = new_settings;
             }
         }
         self.publish(login_reset_state(&self.state));

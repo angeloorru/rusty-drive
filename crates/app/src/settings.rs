@@ -5,6 +5,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::uistate::AccountUi;
+
+/// Last successfully fetched account data, kept for the stale fallback
+/// when the live fetch fails (e.g. the access token expired and the CLI
+/// has not refreshed it yet). The timestamp lives in
+/// [`AccountUi::updated_at`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCache {
+    pub info: AccountUi,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     /// User-selected CLI binary path (overrides auto-detection).
@@ -13,6 +24,8 @@ pub struct Settings {
     pub local_root: Option<String>,
     /// Remote sync root (a Rusty Drive folder path, e.g. "/my-files").
     pub remote_root: Option<String>,
+    #[serde(default)]
+    pub account_cache: Option<AccountCache>,
 }
 
 fn config_path() -> PathBuf {

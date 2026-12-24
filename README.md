@@ -44,6 +44,11 @@ system keyring).
   settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; while idle the polling backs off from 10 s to 5 min, doubling after each clean pass and resetting on local events.
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
+- **Account dashboard** in the sync window: signed-in account, plan,
+  and cloud storage usage. Fetched read-only from Proton's user endpoint
+  with the CLI's stored access token (never refreshes tokens itself, so
+  it can never invalidate the CLI's session); refreshed on the tray
+  menu's "Show window". See `docs/account-dashboard.md`.
 
 ## Installing
 

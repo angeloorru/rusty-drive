@@ -31,6 +31,15 @@ pub enum Error {
     #[error("Invalid name: {0}")]
     InvalidName(String),
 
+    #[error("Account API call failed: {0}")]
+    Api(String),
+
+    #[error("The stored session was rejected; the CLI needs to refresh it")]
+    SessionStale,
+
+    #[error("Cannot read the session from the keyring: {0}")]
+    Secret(String),
+
     #[error("{0}")]
     Other(String),
 }

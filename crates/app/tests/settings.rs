@@ -43,6 +43,7 @@ fn save_and_load_roundtrip() {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/user/drive".into()),
         remote_root: Some("/my-files".into()),
+        account_cache: None,
     })
     .unwrap();
     let loaded = settings::load();

@@ -128,6 +128,10 @@ pub mod qobject {
         #[cxx_name = "clearError"]
         fn clear_error(self: Pin<&mut AppController>);
 
+        #[qinvokable]
+        #[cxx_name = "refreshAccount"]
+        fn refresh_account(self: Pin<&mut AppController>);
+
         // ---- Tray-driven window events ----
 
         #[qsignal]
@@ -361,7 +365,17 @@ impl qobject::AppController {
     fn drain_tray_events(self: &mut Pin<&mut Self>) {
         for ev in tray::drain_events() {
             match ev {
-                TrayEvent::Activated | TrayEvent::ShowWindow => {
+                // The menu action is an explicit "show me the status":
+                // freshen the account dashboard along with it. A plain
+                // left click just restores the window.
+                TrayEvent::ShowWindow => {
+                    self.as_mut()
+                        .rust_mut()
+                        .service
+                        .send(Command::RefreshAccount);
+                    self.as_mut().show_window_requested();
+                }
+                TrayEvent::Activated => {
                     self.as_mut().show_window_requested();
                 }
                 TrayEvent::SyncNow => {
@@ -417,7 +431,7 @@ impl qobject::AppController {
         let mut shutdown_complete = false;
         for event in events {
             match event {
-                service::Event::StateChanged(s) => new_state = Some(s),
+                service::Event::StateChanged(s) => new_state = Some(*s),
                 service::Event::ShutdownComplete => shutdown_complete = true,
             }
         }
@@ -561,5 +575,12 @@ impl qobject::AppController {
 
     pub fn clear_error(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::ClearError);
+    }
+
+    pub fn refresh_account(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::RefreshAccount);
     }
 }
