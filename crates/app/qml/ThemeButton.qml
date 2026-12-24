@@ -14,6 +14,20 @@ AbstractButton {
     implicitHeight: 36
     Accessible.role: Accessible.Button
     Accessible.name: label.text
+    // Deterministic keyboard activation: the attached handlers accept
+    // the event so the base class does not also fire (double clicks).
+    Keys.onSpacePressed: {
+        btn.clicked()
+        event.accepted = true
+    }
+    Keys.onEnterPressed: {
+        btn.clicked()
+        event.accepted = true
+    }
+    Keys.onReturnPressed: {
+        btn.clicked()
+        event.accepted = true
+    }
 
     // Palette reads are all guarded: the component can be instantiated
     // outside a window (smoke views, detached overlays).

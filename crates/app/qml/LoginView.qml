@@ -236,6 +236,9 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
+                    // Deliberately a flat native chip, not a ThemeButton:
+                    // it sits in the compact status footer row, and a
+                    // bordered 36px button would break the row's height.
                     Button {
                         visible: !root.ui.cli_checking && root.ui.cli_freshness === "outdated"
                         width: visible ? implicitWidth : 0
