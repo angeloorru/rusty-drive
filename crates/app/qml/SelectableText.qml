@@ -10,6 +10,7 @@ Item {
 
     width: parent.width
     implicitHeight: label.implicitHeight
+    implicitWidth: label.implicitWidth
     property alias text: label.text
     property alias color: label.color
     property alias font: label.font

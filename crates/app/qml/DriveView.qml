@@ -32,16 +32,15 @@ Item {
         }
         return root.sync.settled ? qsTr("Synchronized") : qsTr("Syncing")
     }
-    // "Syncing into: /home/..." path line; problem states show
-    // "<state>: <path>" instead.
-    property string pathLine: {
-        const local = root.sync.local_root || "?"
+    // The path line is split so the folder path can render in the
+    // regular text color: a muted prefix ("Synchronized into:", or the
+    // problem state for problem states) followed by the path itself.
+    property string pathPrefix: {
         if (root.isProblem)
-            return qsTr("%1: %2").arg(root.statusWord).arg(local)
-        return root.sync.settled
-            ? qsTr("Synchronized into: %1").arg(local)
-            : qsTr("Syncing into: %1").arg(local)
+            return root.statusWord + ":"
+        return root.sync.settled ? qsTr("Synchronized into:") : qsTr("Syncing into:")
     }
+    property string pathValue: root.sync.local_root || "?"
     // Round spinner while a pass is in flight (or its settle confirm is
     // pending); green check once the state is verified settled.
     property bool showSpinner: !root.isProblem && !root.sync.settled
@@ -374,45 +373,96 @@ Item {
                     anchors.margins: 32
                     spacing: 16
 
-                    Text {
-                        text: root.statusWord
-                        font.pixelSize: 24
-                        font.bold: true
-                        color: theme.text
+                    // The state block reads as one unit: tight spacing
+                    // inside, then the column's larger spacing separates
+                    // it from the actions below.
+                    Column {
                         width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-                    // State glyph under the heading: round spinner while
-                    // a pass runs, check once settled, warning glyph for
-                    // problem states.
-                    BusyIndicator {
-                        visible: root.showSpinner
-                        running: root.showSpinner
-                        width: 48
-                        height: 48
-                        anchors.horizontalCenter: parent.horizontalCenter
-                    }
-                    Text {
-                        visible: root.showCheck || root.isProblem
-                        text: root.isProblem ? "⚠" : "✓"
-                        font.pixelSize: 48
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        color: root.isProblem ? theme.error : theme.ok
-                    }
-                    SelectableText {
-                        theme: root.theme
-                        text: root.pathLine
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        color: theme.muted
-                    }
-                    SelectableText {
-                        theme: root.theme
-                        visible: !!root.ui.error
-                        text: root.ui.error || ""
-                        color: theme.error
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
+                        spacing: 8
+
+                        Text {
+                            text: root.statusWord
+                            font.pixelSize: 24
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                            color: theme.text
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        // State glyph under the heading: round spinner
+                        // while a pass runs, check once settled, warning
+                        // glyph for problem states. The glyphs sit in a
+                        // soft tinted circle so they read as a badge.
+                        BusyIndicator {
+                            visible: root.showSpinner
+                            running: root.showSpinner
+                            width: 48
+                            height: 48
+                            anchors.horizontalCenter: parent.horizontalCenter
+                        }
+                        Rectangle {
+                            visible: root.showCheck || root.isProblem
+                            width: 44
+                            height: 44
+                            radius: 22
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            color: Qt.rgba(
+                                root.isProblem ? theme.error.r : theme.ok.r,
+                                root.isProblem ? theme.error.g : theme.ok.g,
+                                root.isProblem ? theme.error.b : theme.ok.b, 0.15)
+                            Text {
+                                anchors.centerIn: parent
+                                text: root.isProblem ? "⚠" : "✓"
+                                font.pixelSize: 24
+                                color: root.isProblem ? theme.error : theme.ok
+                            }
+                        }
+                        // Muted prefix + the folder path in the regular
+                        // text color, so the important part stands out.
+                        Row {
+                            id: pathRow
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 8
+                            SelectableText {
+                                id: pathPrefixText
+                                theme: root.theme
+                                width: implicitWidth
+                                text: root.pathPrefix
+                                font.pixelSize: 12
+                                font.letterSpacing: 0.4
+                                color: theme.muted
+                            }
+                            SelectableText {
+                                theme: root.theme
+                                width: Math.min(implicitWidth,
+                                                pathRow.parent.width - pathRow.spacing
+                                                - pathPrefixText.width)
+                                text: root.pathValue
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                color: theme.text
+                            }
+                        }
+                        // Error as a soft red pill, matching the CLI
+                        // freshness notice.
+                        Rectangle {
+                            visible: !!root.ui.error
+                            width: parent.width
+                            radius: 6
+                            color: theme.errorBg
+                            border.color: Qt.rgba(theme.error.r, theme.error.g,
+                                                  theme.error.b, 0.55)
+                            implicitHeight: errorText.implicitHeight + 16
+                            SelectableText {
+                                id: errorText
+                                theme: root.theme
+                                text: root.ui.error || ""
+                                color: theme.error
+                                width: parent.width - 16
+                                horizontalAlignment: Text.AlignHCenter
+                                anchors.centerIn: parent
+                            }
+                        }
                     }
 
                     // Local folder scanned empty: ask the user before deleting
@@ -514,7 +564,7 @@ Item {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         color: theme.muted
-                        font.pixelSize: 11
+                        font.pixelSize: 12
                         text: qsTr("You can close this window. Rusty Drive keeps running in the system tray.")
                     }
                 }
