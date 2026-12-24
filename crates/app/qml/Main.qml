@@ -184,7 +184,7 @@ ApplicationWindow {
         // mode gets a mid-gray instead.
         readonly property color controlBorder: dark
             ? Qt.rgba(muted.r, muted.g, muted.b, 0.6)
-            : border
+            : Qt.rgba(0.62, 0.66, 0.71)
         readonly property color error: dark ? "#f2b8b5" : "#b3261e"
         readonly property color ok: dark ? "#a5d6a7" : "#1e7d32"
         readonly property color warn: dark ? "#e6c35c" : "#8a6d00"

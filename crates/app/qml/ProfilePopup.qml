@@ -203,6 +203,7 @@ Popup {
 
         ThemeCheckBox {
             id: startAtLoginCheck
+            theme: popup.theme
             text: qsTr("Start at login")
             checked: !!(popup.appState.sync && popup.appState.sync.autostart)
             font.pixelSize: 12
