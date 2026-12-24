@@ -543,13 +543,14 @@ Item {
                 color: theme.accent
             }
             // The picked image once it loads; until then (and on
-            // a broken file) the placeholder shows.
+            // a broken file) the placeholder shows. The path must be
+            // wrapped into a file URL explicitly: Qt.resolvedUrl would
+            // resolve it against the app's qrc base and fail to load.
             Image {
                 id: avatarImage
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectCrop
-                source: root.ui.profile_image
-                    ? Qt.resolvedUrl(root.ui.profile_image) : ""
+                source: root.ui.profile_image ? "file://" + encodeURIComponent(root.ui.profile_image) : ""
                 visible: status === Image.Ready
             }
 

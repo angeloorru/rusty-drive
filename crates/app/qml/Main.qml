@@ -326,6 +326,13 @@ ApplicationWindow {
         id: profilePopup
         width: 280
         padding: 14
+        // Modal dims the window behind the popup so the panel reads as
+        // separate from the interface; a press on the dimmed background
+        // (including on the avatar itself) closes it.
+        modal: true
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.35)
+        }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         // Who is signed in; helpers moved here from the old account
