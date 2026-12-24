@@ -42,6 +42,8 @@ pub enum Command {
     SetCliPath(String),
     /// Install a picked profile image and record it in the settings.
     SetProfileImage(String),
+    /// Remove the installed profile image and clear it from the settings.
+    RemoveProfileImage,
     /// Configure (or reconfigure) the local <-> remote sync pair.
     SetPair {
         local: String,
@@ -512,6 +514,7 @@ impl Service {
                 self.initialize().await;
             }
             Command::SetProfileImage(path) => self.set_profile_image(&path),
+            Command::RemoveProfileImage => self.remove_profile_image(),
             Command::SetPair { local, remote } => self.set_pair(&local, &remote).await,
             Command::SyncNow => {
                 if let Some(hints) = &self.sync_hints {
@@ -1069,6 +1072,23 @@ impl Service {
         // The path is usually the same on every pick, so bump the
         // version to make the published state change and the UI reload
         // the image.
+        self.profile_image_version = self.profile_image_version.wrapping_add(1);
+        self.publish_current();
+    }
+
+    /// Remove the installed profile image and clear it from the settings.
+    #[doc(hidden)]
+    pub fn remove_profile_image(&mut self) {
+        crate::profile::remove();
+        let mut new_settings = self.settings.clone();
+        new_settings.profile_image = None;
+        if let Err(e) = crate::settings::save(&new_settings) {
+            self.set_error(format!("Cannot save settings: {e}"));
+            return;
+        }
+        self.settings = new_settings;
+        self.state.error = None;
+        // Bump so the published state changes and the UI drops the image.
         self.profile_image_version = self.profile_image_version.wrapping_add(1);
         self.publish_current();
     }

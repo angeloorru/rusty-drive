@@ -221,3 +221,27 @@ fn reports_a_config_dir_error() {
     let err = profile::install(&src).unwrap_err();
     assert!(err.contains("Cannot create"), "err: {err}");
 }
+
+#[test]
+fn remove_deletes_installed_avatars_and_tolerates_missing() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    let src = png_at(temp.path(), "pic.png");
+    profile::install(&src).unwrap();
+    profile::remove();
+    assert!(!avatar_dir(temp.path()).join("avatar.png").exists());
+    // Removing again with nothing installed is not an error.
+    profile::remove();
+}
+
+#[test]
+fn remove_clears_leftover_variants() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    std::fs::create_dir_all(avatar_dir(temp.path())).unwrap();
+    std::fs::write(avatar_dir(temp.path()).join("avatar.jpeg"), b"x").unwrap();
+    profile::remove();
+    assert!(!avatar_dir(temp.path()).join("avatar.jpeg").exists());
+}

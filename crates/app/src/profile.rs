@@ -102,3 +102,19 @@ pub fn install(src: &Path) -> Result<PathBuf, String> {
     }
     Ok(dest)
 }
+
+/// Remove the installed avatar file, if any. Best effort: the settings
+/// decide what exists, and a missing file is not an error.
+pub fn remove() {
+    for name in AVATAR_NAMES {
+        match std::fs::remove_file(avatar_dir().join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                path = %name,
+                "cannot remove the profile image"
+            ),
+        }
+    }
+}

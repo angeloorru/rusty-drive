@@ -111,6 +111,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "browseProfileImage"]
         fn browse_profile_image(self: Pin<&mut AppController>);
+        /// Remove the installed profile image.
+        #[qinvokable]
+        #[cxx_name = "removeProfileImage"]
+        fn remove_profile_image(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "syncNow"]
@@ -516,6 +520,14 @@ impl qobject::AppController {
     /// sent as `SetProfileImage`.
     pub fn browse_profile_image(mut self: Pin<&mut Self>) {
         self.as_mut().open_picker(crate::picker::PickKind::Image);
+    }
+
+    /// Remove the installed profile image.
+    pub fn remove_profile_image(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::RemoveProfileImage);
     }
 
     /// Shared picker launcher: one dialog at a time; the drained outcome

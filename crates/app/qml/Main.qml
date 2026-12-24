@@ -318,6 +318,15 @@ ApplicationWindow {
         }
     }
 
+    // Closes the profile popup once an image install or removal lands:
+    // both bump the state's profile_image_version.
+    property int watchedProfileImageVersion: window.appState
+        ? (window.appState.profile_image_version || 0) : 0
+    onWatchedProfileImageVersionChanged: {
+        if (profilePopup.opened)
+            profilePopup.close()
+    }
+
     // Profile popup, opened by the avatar circle in the drive view.
     // Lives at window level on purpose: a Qt 6.10 regression hangs
     // Popup.open() for popups created inside Loader-loaded items, so it
@@ -503,9 +512,14 @@ ApplicationWindow {
             }
             ThemeButton {
                 width: parent.width
-                text: qsTr("Add profile image")
+                // Flips to removing once an image is installed.
+                text: window.appState.profile_image
+                    ? qsTr("Remove profile image")
+                    : qsTr("Add profile image")
                 enabled: !controller.pickerOpen
-                onClicked: controller.browseProfileImage()
+                onClicked: window.appState.profile_image
+                    ? controller.removeProfileImage()
+                    : controller.browseProfileImage()
             }
 
             // Sign out is its own group: an account action, not a

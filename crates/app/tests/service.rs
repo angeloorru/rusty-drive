@@ -2788,3 +2788,29 @@ async fn set_profile_image_bumps_the_version_each_pick() {
     assert_eq!(second[0].profile_image_version, 2);
     assert_eq!(second[0].profile_image, first[0].profile_image);
 }
+
+#[tokio::test]
+async fn remove_profile_image_clears_settings_and_publishes() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let src = profile_png_at(temp.path(), "pic.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(src.display().to_string()))
+        .await;
+    let first = drain_states(&evt_rx);
+    assert!(first[0].profile_image.is_some());
+    let installed = temp.path().join("rusty-drive/avatar.png");
+    assert!(installed.exists());
+
+    service.handle(Command::RemoveProfileImage).await;
+    let second = drain_states(&evt_rx);
+    assert_eq!(second.len(), 1);
+    assert!(second[0].profile_image.is_none());
+    assert!(second[0].profile_image_version > first[0].profile_image_version);
+    assert!(!installed.exists());
+    let settings = rusty_drive::settings::load();
+    assert!(settings.profile_image.is_none());
+}

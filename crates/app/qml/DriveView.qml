@@ -567,9 +567,12 @@ Item {
                 width: parent.width - 4
                 height: parent.height - 4
                 anchors.centerIn: parent
-                // Stay visible once loaded (through reloads) so the
-                // placeholder does not flash while a new pick loads.
-                visible: avatar.everLoaded && avatarImage.status !== Image.Error
+                // Stays visible through reloads (a re-pick keeps the old
+                // frame while the new one loads) but hides when the
+                // image is removed or broken, so the placeholder returns.
+                visible: avatar.everLoaded
+                    && (avatarImage.status === Image.Ready
+                        || avatarImage.status === Image.Loading)
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.reset()
@@ -594,6 +597,10 @@ Item {
                     if (avatarImage.status === Image.Ready) {
                         avatar.everLoaded = true
                         avatarCanvas.requestPaint()
+                    } else if (avatarImage.status === Image.Null) {
+                        // Source removed: drop the old frame so the
+                        // placeholder comes back.
+                        avatar.everLoaded = false
                     }
                 }
             }
