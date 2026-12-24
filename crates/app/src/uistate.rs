@@ -173,6 +173,10 @@ pub struct UiState {
     /// silhouette fallback.
     #[serde(default)]
     pub profile_image: Option<String>,
+    /// Bumped on every profile image install, so the UI reloads the
+    /// image even when the path itself did not change.
+    #[serde(default)]
+    pub profile_image_version: u64,
 }
 
 impl From<rusty_drive_core::AccountInfo> for AccountUi {

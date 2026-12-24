@@ -524,8 +524,9 @@ Item {
 
             // Silhouette placeholder: head circle + shoulders, sized to
             // stay fully inside the circle.
+            property bool everLoaded: false
             Rectangle {
-                visible: !avatarImage.visible
+                visible: !avatarCanvas.visible
                 width: 12
                 height: 12
                 radius: 6
@@ -534,7 +535,7 @@ Item {
                 color: theme.accent
             }
             Rectangle {
-                visible: !avatarImage.visible
+                visible: !avatarCanvas.visible
                 width: 24
                 height: 12
                 radius: 6
@@ -542,16 +543,59 @@ Item {
                 y: 24
                 color: theme.accent
             }
-            // The picked image once it loads; until then (and on
-            // a broken file) the placeholder shows. The path must be
-            // wrapped into a file URL explicitly: Qt.resolvedUrl would
-            // resolve it against the app's qrc base and fail to load.
+            // The picked image, painted into a circle on a canvas. A
+            // Canvas is used because the parent's clip let square
+            // corners through on some backends and Qt 6 requires
+            // precompiled shaders for ShaderEffect, while the canvas
+            // draws the circular crop itself everywhere. The path must
+            // be wrapped into a file URL explicitly: Qt.resolvedUrl
+            // would resolve it against the app's qrc base, and encoding
+            // the slashes (encodeURIComponent) yields a URL Qt 6 cannot
+            // load. encodeURI keeps the slashes and encodes spaces.
             Image {
                 id: avatarImage
-                anchors.fill: parent
-                fillMode: Image.PreserveAspectCrop
-                source: root.ui.profile_image ? "file://" + encodeURIComponent(root.ui.profile_image) : ""
-                visible: status === Image.Ready
+                visible: false
+                // The version query makes the URL change on every
+                // install, so a re-pick reloads the same path.
+                source: root.ui.profile_image
+                    ? "file://" + encodeURI(root.ui.profile_image)
+                      + "?v=" + (root.ui.profile_image_version || 0)
+                    : ""
+            }
+            Canvas {
+                id: avatarCanvas
+                width: parent.width - 4
+                height: parent.height - 4
+                anchors.centerIn: parent
+                // Stay visible once loaded (through reloads) so the
+                // placeholder does not flash while a new pick loads.
+                visible: avatar.everLoaded && avatarImage.status !== Image.Error
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.reset()
+                    // Circular clip, then the image scaled to cover the
+                    // canvas (PreserveAspectCrop) inside it.
+                    ctx.beginPath()
+                    ctx.arc(width / 2, height / 2, width / 2, 0, Math.PI * 2)
+                    ctx.clip()
+                    const iw = avatarImage.paintedWidth
+                    const ih = avatarImage.paintedHeight
+                    if (iw > 0 && ih > 0) {
+                        const scale = Math.max(width / iw, height / ih)
+                        const dw = iw * scale
+                        const dh = ih * scale
+                        ctx.drawImage(avatarImage, (width - dw) / 2, (height - dh) / 2, dw, dh)
+                    }
+                }
+            }
+            Connections {
+                target: avatarImage
+                function onStatusChanged() {
+                    if (avatarImage.status === Image.Ready) {
+                        avatar.everLoaded = true
+                        avatarCanvas.requestPaint()
+                    }
+                }
             }
 
             MouseArea {

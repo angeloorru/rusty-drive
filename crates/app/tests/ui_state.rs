@@ -21,6 +21,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         pair_busy: false,
         account: None,
         profile_image: Some("/home/me/.config/rusty-drive/avatar.png".into()),
+        profile_image_version: 7,
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
@@ -42,6 +43,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
     assert!(parsed.busy);
     assert!(parsed.cli_checking);
     assert_eq!(parsed.profile_image, state.profile_image);
+    assert_eq!(parsed.profile_image_version, 7);
     assert_eq!(
         parsed.cli_freshness,
         Some(rusty_drive::version::CliFreshness::Outdated)
@@ -247,6 +249,7 @@ fn paused_and_new_fields_serialize_and_deserialize_defaults() {
     assert!(!parsed.pair_busy);
     assert!(!parsed.sync.unwrap().emptied);
     assert!(parsed.profile_image.is_none());
+    assert_eq!(parsed.profile_image_version, 0);
 }
 
 #[test]

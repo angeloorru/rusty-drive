@@ -234,6 +234,10 @@ pub struct Service {
     /// clears it).
     #[doc(hidden)]
     pub account_inflight: bool,
+    /// Bumped on every profile image install so the UI can tell that
+    /// the same path's contents changed and reload it.
+    #[doc(hidden)]
+    pub profile_image_version: u64,
 }
 
 impl Service {
@@ -255,6 +259,7 @@ impl Service {
             sync_hints: None,
             sync_shutdown: None,
             account_inflight: false,
+            profile_image_version: 0,
         }
     }
 
@@ -433,6 +438,7 @@ impl Service {
         // `UiState { ..Default::default() }` builders such as the logout
         // reset) carries the current value and change detection sees it.
         state.profile_image = self.settings.profile_image.clone();
+        state.profile_image_version = self.profile_image_version;
         if self.last_published.as_ref() == Some(&state) {
             self.state = state;
             return;
@@ -1060,6 +1066,10 @@ impl Service {
         }
         self.settings = new_settings;
         self.state.error = None;
+        // The path is usually the same on every pick, so bump the
+        // version to make the published state change and the UI reload
+        // the image.
+        self.profile_image_version = self.profile_image_version.wrapping_add(1);
         self.publish_current();
     }
 }

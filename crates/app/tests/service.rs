@@ -2761,3 +2761,30 @@ async fn account_update_keeps_profile_image() {
         Some(avatar.to_str().unwrap())
     );
 }
+
+#[tokio::test]
+async fn set_profile_image_bumps_the_version_each_pick() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let first = profile_png_at(temp.path(), "first.png");
+    let second = profile_png_at(temp.path(), "second.png");
+
+    let (mut service, evt_rx) = service(&env);
+    service
+        .handle(Command::SetProfileImage(first.display().to_string()))
+        .await;
+    let first = drain_states(&evt_rx);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].profile_image_version, 1);
+
+    // The path is identical on the second pick; the bumped version is
+    // what makes the published state change so the UI reloads it.
+    service
+        .handle(Command::SetProfileImage(second.display().to_string()))
+        .await;
+    let second = drain_states(&evt_rx);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].profile_image_version, 2);
+    assert_eq!(second[0].profile_image, first[0].profile_image);
+}
