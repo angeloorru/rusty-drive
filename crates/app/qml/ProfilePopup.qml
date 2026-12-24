@@ -57,6 +57,10 @@ Popup {
     }
     closePolicy: Popup.CloseOnEscape
 
+    // Keyboard users land on the first control instead of continuing
+    // the window's tab order behind the popup.
+    onOpened: startAtLoginCheck.forceActiveFocus()
+
     // Who is signed in; helpers moved here from the old account panel
     // in the status card.
     property var account: popup.appState.account || {}
@@ -198,6 +202,7 @@ Popup {
         }
 
         ThemeCheckBox {
+            id: startAtLoginCheck
             text: qsTr("Start at login")
             checked: !!(popup.appState.sync && popup.appState.sync.autostart)
             font.pixelSize: 12

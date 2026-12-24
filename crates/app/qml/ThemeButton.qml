@@ -69,7 +69,12 @@ AbstractButton {
              : btn.hovered ? btn.hoverColor
              : btn.faceColor
         border.width: btn.activeFocus ? 2 : 1
-        border.color: btn.activeFocus ? btn.accent : btn.borderColor
+        // Focus must be clearly visible: secondaries get the accent
+        // outline, primaries get a contrasting outline against their
+        // accent face (accent-colored on accent would be invisible).
+        border.color: btn.activeFocus
+            ? (btn.primary ? btn.accentText : btn.accent)
+            : btn.borderColor
     }
     contentItem: Text {
         id: label

@@ -96,6 +96,15 @@ Item {
             cursorShape: option.selectable ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: option.clicked()
         }
+        // Radio semantics plus keyboard selection for the option rows.
+        activeFocusOnTab: option.selectable
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: option.title
+        Accessible.checked: option.selected
+        Keys.onSpacePressed: {
+            option.clicked()
+            event.accepted = true
+        }
 
         Row {
             id: optionRow
@@ -222,6 +231,7 @@ Item {
                         height: chooseFolderButton.height
                         text: form.localPath
                         placeholderText: qsTr("/home/you/Drive")
+                        Accessible.name: qsTr("Local folder")
                         onTextChanged: form.localEdited(text)
                     }
                     ThemeButton {
@@ -585,9 +595,28 @@ Item {
             anchors.topMargin: 20
             anchors.rightMargin: 20
             color: theme.accentBg
-            border.width: 1
-            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+            border.width: avatar.activeFocus ? 2 : 1
+            border.color: avatar.activeFocus
+                ? theme.accent
+                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
             clip: true
+            // Keyboard and screen readers can reach the account popup
+            // like any other button.
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Account")
+            Keys.onSpacePressed: {
+                root.accountRequested()
+                event.accepted = true
+            }
+            Keys.onEnterPressed: {
+                root.accountRequested()
+                event.accepted = true
+            }
+            Keys.onReturnPressed: {
+                root.accountRequested()
+                event.accepted = true
+            }
 
             // Silhouette placeholder: head circle + shoulders, sized to
             // stay fully inside the circle.
