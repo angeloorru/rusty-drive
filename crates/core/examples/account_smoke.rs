@@ -14,25 +14,11 @@ async fn main() -> rusty_drive_core::Result<()> {
         println!("no session in the keyring");
         return Ok(());
     };
-    let info = fetch_account_info(DEFAULT_ACCOUNT_API, &session)
+    // The fetch succeeded. Nothing from the account payload is printed:
+    // the fetched info (including the email) is treated as sensitive.
+    fetch_account_info(DEFAULT_ACCOUNT_API, &session)
         .await?
         .expect("session present implies an account");
-    // This example is a manual diagnostic: it shows the signed-in user
-    // their own account fields on their own terminal and nothing else.
-    // Tokens and the session are never printed.
-    // codeql[rust/cleartext-logging]
-    println!("email:        {}", info.email);
-    // codeql[rust/cleartext-logging]
-    println!(
-        "name:         {}",
-        info.display_name.as_deref().unwrap_or("-")
-    );
-    // codeql[rust/cleartext-logging]
-    println!(
-        "storage:      {} / {} bytes",
-        info.used_space, info.max_space
-    );
-    // codeql[rust/cleartext-logging]
-    println!("plan:         {}", info.plan);
+    println!("account info fetched: ok");
     Ok(())
 }
