@@ -413,14 +413,15 @@ ApplicationWindow {
                 }
             }
 
-            // Separator line with breathing room below it.
+            // Separator line with breathing room above and below it.
             Item {
                 visible: !!window.appState.account
                 width: parent.width
-                height: 7
+                height: 13
                 Rectangle {
                     width: parent.width
                     height: 1
+                    y: 6
                     color: window.theme.controlBorder
                 }
             }
@@ -468,14 +469,15 @@ ApplicationWindow {
                 }
             }
 
-            // Separator line with breathing room below it.
+            // Separator line with breathing room above and below it.
             Item {
                 visible: !!window.appState.account
                 width: parent.width
-                height: 7
+                height: 13
                 Rectangle {
                     width: parent.width
                     height: 1
+                    y: 6
                     color: window.theme.controlBorder
                 }
             }
@@ -500,13 +502,15 @@ ApplicationWindow {
             }
 
             // The image picker is its own preference, separate from the
-            // autostart toggle. Separator line with breathing room below.
+            // autostart toggle. Separator line with breathing room above
+            // and below it.
             Item {
                 width: parent.width
-                height: 7
+                height: 13
                 Rectangle {
                     width: parent.width
                     height: 1
+                    y: 6
                     color: window.theme.controlBorder
                 }
             }
@@ -523,13 +527,15 @@ ApplicationWindow {
             }
 
             // Sign out is its own group: an account action, not a
-            // preference. Separator line with breathing room below it.
+            // preference. Separator line with breathing room above and
+            // below it.
             Item {
                 width: parent.width
-                height: 7
+                height: 13
                 Rectangle {
                     width: parent.width
                     height: 1
+                    y: 6
                     color: window.theme.controlBorder
                 }
             }

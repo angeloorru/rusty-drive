@@ -500,6 +500,23 @@ Item {
                             onClicked: root.appController.requestQuit()
                         }
                     }
+
+                    // Card footer: closing the window keeps the app alive
+                    // in the system tray, where the same actions are
+                    // available.
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: theme.border
+                    }
+                    SelectableText {
+                        theme: root.theme
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        color: theme.muted
+                        font.pixelSize: 11
+                        text: qsTr("You can close this window. Rusty Drive keeps running in the system tray.")
+                    }
                 }
 
             }
