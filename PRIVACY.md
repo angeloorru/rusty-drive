@@ -12,6 +12,13 @@ and Proton's servers.
 | `~/.config/rusty-drive/config.json` | Sync settings: the local and remote folder paths, a CLI path override if you set one, your account cache (email, display name, plan, storage usage, last update time), and the profile image extension. Written owner-only (0600). |
 | `~/.config/rusty-drive/avatar.png` or `.jpg` | The profile image you pick. Written owner-only (0600). |
 | `~/.local/state/rusty-drive/pairs/<hash>/state.db` | The sync baseline: names, hashes, sizes, and timestamps of the files in your synced folder, plus the folder paths. It never contains file contents. |
+
+The baseline exists for safety, not convenience: it is what lets the app
+recognize its own uploads (preventing echo loops), confirm remote
+deletions before removing local files, and never delete anything on
+initial syncs or account switches. Names map local files to remote
+files, and a hash plus size and timestamp is enough to detect changes,
+so file contents are never needed or kept.
 | `~/.local/state/rusty-drive/pairs/<hash>/staging/` | Transient copies of files while they are being downloaded or uploaded. Emptied after each batch. |
 | `~/.local/state/rusty-drive/pairs/<hash>/quarantine/` | A fallback trash for locally deleted files, used only when the system trash is unavailable. |
 | `~/.config/autostart/rusty-drive.desktop` | Created only if you enable Start at login. |
@@ -35,10 +42,11 @@ This app never reads the session to copy or store it anywhere else.
 
 ## What is transmitted
 
-- One read-only request to Proton's user endpoint to fetch your account
-  name, plan, and storage usage, using the CLI's stored access token.
-  This app never refreshes that token itself, so it can never
-  invalidate the CLI's session.
+- One read-only request over HTTPS to Proton's user endpoint
+  (`https://drive.proton.me/api`) to fetch your account name, plan, and
+  storage usage, using the CLI's stored access token. This app never
+  refreshes that token itself, so it can never invalidate the CLI's
+  session.
 - All file transfers, encryption, and authentication go through the
   official CLI, exactly as if you used it directly.
 - The sign-in and download pages open in your browser only when you
