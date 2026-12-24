@@ -132,7 +132,7 @@ async fn stale_session_is_reported() {
     .await;
     match fetch_account_info(&base, &session()).await {
         Err(Error::SessionStale) => {}
-        other => panic!("expected SessionStale, got {other:?}"),
+        _ => panic!("expected SessionStale"),
     }
 }
 
@@ -141,7 +141,7 @@ async fn server_errors_are_reported() {
     let (base, _rx) = serve_once("500 Internal Server Error", "".into()).await;
     match fetch_account_info(&base, &session()).await {
         Err(Error::Api(msg)) => assert!(msg.contains("500"), "msg: {msg}"),
-        other => panic!("expected Api error, got {other:?}"),
+        _ => panic!("expected Api error"),
     }
 }
 
@@ -150,7 +150,7 @@ async fn unexpected_code_is_a_schema_error() {
     let (base, _rx) = serve_once("200 OK", r#"{"Code":2500,"User":{}}"#.into()).await;
     match fetch_account_info(&base, &session()).await {
         Err(Error::Schema(msg)) => assert!(msg.contains("Code"), "msg: {msg}"),
-        other => panic!("expected Schema error, got {other:?}"),
+        _ => panic!("expected Schema error"),
     }
 }
 
@@ -165,7 +165,7 @@ async fn missing_user_fields_are_schema_errors() {
         let (base, _rx) = serve_once("200 OK", body.into()).await;
         match fetch_account_info(&base, &session()).await {
             Err(Error::Schema(_)) => {}
-            other => panic!("body {body}: expected Schema error, got {other:?}"),
+            _ => panic!("body {body}: expected Schema error"),
         }
     }
 }

@@ -186,7 +186,7 @@ async fn no_session_falls_back_to_cached_values() {
             assert_eq!(info.email, "cached@proton.me");
             assert_eq!(info.updated_at, Some(1_700_000_000));
         }
-        other => panic!("expected stale fallback, got {other:?}"),
+        _ => panic!("expected stale fallback"),
     }
 }
 
@@ -236,7 +236,7 @@ async fn stale_session_with_failed_retry_falls_back_to_cache() {
     .await;
     match update {
         AccountUpdate::Stale(info) => assert!(info.stale),
-        other => panic!("expected stale fallback, got {other:?}"),
+        _ => panic!("expected stale fallback"),
     }
 }
 
@@ -260,7 +260,7 @@ async fn stale_session_with_no_session_after_probe_falls_back() {
     .await;
     match update {
         AccountUpdate::Stale(info) => assert!(info.stale),
-        other => panic!("expected stale fallback, got {other:?}"),
+        _ => panic!("expected stale fallback"),
     }
 }
 
@@ -278,6 +278,6 @@ async fn server_error_falls_back_to_cache() {
     .await;
     match update {
         AccountUpdate::Stale(info) => assert!(info.stale),
-        other => panic!("expected stale fallback, got {other:?}"),
+        _ => panic!("expected stale fallback"),
     }
 }
