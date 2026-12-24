@@ -40,6 +40,19 @@ impl PickKind {
             Self::Image => (false, "Choose profile image"),
         }
     }
+
+    /// Optional portal option keys this kind sends. The single source
+    /// of truth: `portal_open_options` adds them and
+    /// `strip_rejected_options` removes them on retry, so a new kind
+    /// cannot forget one side of the pair.
+    #[doc(hidden)]
+    pub fn optional_options(self) -> &'static [&'static str] {
+        match self {
+            Self::Folder => &["choices"],
+            Self::Image => &["filters"],
+            Self::File => &[],
+        }
+    }
 }
 
 /// Options map for the portal `OpenFile` call. Folder picks send an empty
@@ -86,14 +99,21 @@ pub fn portal_open_options(kind: PickKind) -> HashMap<&'static str, Value<'stati
     options
 }
 
-/// Drop optional portal options after a backend rejected them with
-/// `InvalidArgument`, so the caller can retry the `OpenFile` call without
-/// them. Returns true when anything was removed.
+/// Drop this kind's optional portal options after a backend rejected
+/// them with `InvalidArgument`, so the caller can retry the `OpenFile`
+/// call without them. Returns true when anything was removed.
 #[doc(hidden)]
-pub fn strip_rejected_options(options: &mut HashMap<&'static str, Value<'static>>) -> bool {
-    let had_choices = options.remove("choices").is_some();
-    let had_filters = options.remove("filters").is_some();
-    had_choices || had_filters
+pub fn strip_rejected_options(
+    kind: PickKind,
+    options: &mut HashMap<&'static str, Value<'static>>,
+) -> bool {
+    let mut stripped = false;
+    for key in kind.optional_options() {
+        if options.remove(*key).is_some() {
+            stripped = true;
+        }
+    }
+    stripped
 }
 
 /// Open the OS picker for `kind` on a background thread and send the
@@ -141,7 +161,7 @@ async fn portal_pick(kind: PickKind) -> PickerResult {
         // whole call, so retry without them: the picker must open even if
         // the create-folder action or the image filters are lost.
         Err(e) if e.to_string().contains("InvalidArgument") => {
-            if !strip_rejected_options(&mut options) {
+            if !strip_rejected_options(kind, &mut options) {
                 return Err(format!("cannot open the system picker: {e}"));
             }
             open_file(&chooser, title, &options)

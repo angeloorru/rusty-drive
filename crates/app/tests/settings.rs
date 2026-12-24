@@ -100,3 +100,20 @@ fn unreadable_settings_are_defaulted() {
     let loaded = settings::load();
     assert!(loaded.cli_path.is_none());
 }
+
+#[test]
+fn legacy_settings_without_profile_image_load_with_none() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    let dir = temp.path().join("rusty-drive");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        config_path(temp.path()),
+        r#"{"cli_path":null,"local_root":null,"remote_root":null}"#,
+    )
+    .unwrap();
+
+    let loaded = settings::load();
+    assert!(loaded.profile_image.is_none());
+}

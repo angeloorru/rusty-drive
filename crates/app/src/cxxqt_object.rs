@@ -351,10 +351,12 @@ impl qobject::AppController {
         self.as_mut().set_picker_open(false);
         let kind = self.as_mut().rust_mut().pending_pick.take();
         if let Some(path) = picked {
+            // Exhaustive: every kind routes somewhere on purpose. A
+            // picked CLI binary applies immediately, like the old Qt
+            // file dialog did; a picked image installs as the profile
+            // image; a picked folder waits in `pickedFolder` for the
+            // pair form.
             match kind {
-                // A picked CLI binary applies immediately, like the old
-                // Qt file dialog did; a picked folder waits in
-                // `pickedFolder` for the pair form.
                 Some(crate::picker::PickKind::File) => {
                     self.as_mut()
                         .rust_mut()
@@ -367,7 +369,7 @@ impl qobject::AppController {
                         .service
                         .send(Command::SetProfileImage(path));
                 }
-                _ => {
+                Some(crate::picker::PickKind::Folder) | None => {
                     self.as_mut()
                         .set_picked_folder(cxx_qt_lib::QString::from(&path));
                 }

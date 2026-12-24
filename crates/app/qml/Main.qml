@@ -101,6 +101,18 @@ ApplicationWindow {
                     window.smokeAllOk = false
                 }
             }
+            // A ThemeButton with text must size itself: the zero-width
+            // regression is invisible to creation checks alone.
+            const smokeBtn = Qt.createComponent("ThemeButton.qml")
+                .createObject(window, { text: "smoke button" })
+            if (smokeBtn && smokeBtn.implicitWidth > 0 && smokeBtn.width > 0) {
+                smokeBtn.destroy()
+            } else {
+                console.error("views smoke: ThemeButton has no implicit width")
+                window.smokeAllOk = false
+                if (smokeBtn)
+                    smokeBtn.destroy()
+            }
             smokePopupCheck.start()
         }
     }

@@ -2,9 +2,14 @@
 
 use std::path::PathBuf;
 
-/// Convert a `file://` URL to a local path.
+/// Convert a `file://` URL to a local path. Only URLs with an empty
+/// host qualify; `file://host/path` would otherwise decode to a bogus
+/// relative path.
 pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
+    if !rest.starts_with('/') {
+        return None;
+    }
     Some(PathBuf::from(percent_decode(rest)))
 }
 

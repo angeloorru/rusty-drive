@@ -23,3 +23,8 @@ fn file_url_rejects_non_file_schemes() {
         PathBuf::from("/tmp/a b")
     );
 }
+
+#[test]
+fn file_url_with_a_host_is_rejected() {
+    assert_eq!(file_url_to_path("file://host/home/you/x"), None);
+}

@@ -82,20 +82,27 @@ fn folder_and_file_picks_do_not_send_filters() {
 }
 
 #[test]
+fn optional_options_table_lists_each_kinds_keys() {
+    assert_eq!(PickKind::Folder.optional_options(), ["choices"]);
+    assert_eq!(PickKind::Image.optional_options(), ["filters"]);
+    assert!(PickKind::File.optional_options().is_empty());
+}
+
+#[test]
 fn invalid_argument_retry_strips_optional_options() {
     let mut folder = portal_open_options(PickKind::Folder);
-    assert!(strip_rejected_options(&mut folder));
+    assert!(strip_rejected_options(PickKind::Folder, &mut folder));
     assert!(!folder.contains_key("choices"));
     assert_eq!(folder["directory"], Value::from(true));
-    assert!(!strip_rejected_options(&mut folder));
+    assert!(!strip_rejected_options(PickKind::Folder, &mut folder));
 
     let mut image = portal_open_options(PickKind::Image);
-    assert!(strip_rejected_options(&mut image));
+    assert!(strip_rejected_options(PickKind::Image, &mut image));
     assert!(!image.contains_key("filters"));
-    assert!(!strip_rejected_options(&mut image));
+    assert!(!strip_rejected_options(PickKind::Image, &mut image));
 
     let mut file = portal_open_options(PickKind::File);
-    assert!(!strip_rejected_options(&mut file));
+    assert!(!strip_rejected_options(PickKind::File, &mut file));
 }
 
 /// Build a portal results map with an optional `uris` string array.

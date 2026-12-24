@@ -247,3 +247,43 @@ fn remove_clears_leftover_variants() {
     profile::remove();
     assert!(!avatar_dir(temp.path()).join("avatar.jpeg").exists());
 }
+
+#[test]
+fn reports_prepare_failure_when_the_dir_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    let src = png_at(temp.path(), "pic.png");
+    std::fs::create_dir_all(avatar_dir(temp.path())).unwrap();
+    std::fs::set_permissions(
+        avatar_dir(temp.path()),
+        std::fs::Permissions::from_mode(0o500),
+    )
+    .unwrap();
+
+    let err = profile::install(&src).unwrap_err();
+    assert!(err.contains("Cannot prepare"), "err: {err}");
+
+    // Restore so the tempdir can clean itself up.
+    std::fs::set_permissions(
+        avatar_dir(temp.path()),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+}
+
+#[test]
+fn commit_fails_when_the_dest_is_a_directory() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(temp.path());
+    let src = png_at(temp.path(), "pic.png");
+    // A directory squatting on the installed name: the rename fails and
+    // the staged copy must be cleaned up.
+    std::fs::create_dir_all(avatar_dir(temp.path()).join("avatar.png")).unwrap();
+
+    let err = profile::install(&src).unwrap_err();
+    assert!(err.contains("Cannot install"), "err: {err}");
+    assert!(!avatar_dir(temp.path()).join("avatar.tmp").exists());
+}
