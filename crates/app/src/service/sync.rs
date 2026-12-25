@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use notify::Watcher;
@@ -464,14 +465,30 @@ pub async fn sync_loop(
     // its receiver.
     let watch_path = local_root.clone();
     let watch_hints = watch_hint_tx;
+    // True while the root is missing and the watcher covers its parent;
+    // then only an event on the root path itself may wake the loop.
+    let parent_watch = Arc::new(AtomicBool::new(false));
     let _watcher = std::thread::spawn(move || {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<()>();
+        let watch_root = watch_path.clone();
+        let parent_flag = parent_watch.clone();
         let mut watcher: notify::RecommendedWatcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(event) = res {
-                    if crate::watch::is_relevant_event(&event) {
-                        let _ = ev_tx.send(());
+                    if !crate::watch::is_relevant_event(&event) {
+                        return;
                     }
+                    // A missing root makes the watcher cover its parent,
+                    // and every sibling write there (a theme switch
+                    // rewrites ~/.gtkrc-2.0) would wake the paused loop
+                    // and flash the synchronizing icon. Only the root
+                    // itself reappearing is a real hint.
+                    if parent_flag.load(Ordering::Relaxed)
+                        && !crate::watch::is_root_recreation_event(&event, &watch_root)
+                    {
+                        return;
+                    }
+                    let _ = ev_tx.send(());
                 }
             }) {
                 Ok(w) => w,
@@ -482,6 +499,7 @@ pub async fn sync_loop(
             };
         let mut mode = WatchMode::None;
         arm_watch(&mut watcher, &watch_path, &mut mode);
+        parent_watch.store(mode == WatchMode::Parent, Ordering::Relaxed);
         let mut debouncer = crate::watch::Debouncer::new(crate::watch::QUIET_PERIOD);
         loop {
             match debouncer.wait(&ev_rx) {
@@ -492,9 +510,11 @@ pub async fn sync_loop(
                     // Re-check the root: a parent watch event (or the
                     // periodic timeout) means the folder may now exist.
                     arm_watch(&mut watcher, &watch_path, &mut mode);
+                    parent_watch.store(mode == WatchMode::Parent, Ordering::Relaxed);
                 }
                 crate::watch::Wake::Emit => {
                     arm_watch(&mut watcher, &watch_path, &mut mode);
+                    parent_watch.store(mode == WatchMode::Parent, Ordering::Relaxed);
                     if watch_hints.send(Hint::Sync).is_err() {
                         break;
                     }

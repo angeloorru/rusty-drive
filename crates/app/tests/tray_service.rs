@@ -3,7 +3,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusty_drive::uistate::TrayStatus;
 
@@ -85,6 +87,27 @@ fn notify_error_is_non_blocking_without_bus() {
         None => unsafe { std::env::remove_var("DBUS_SESSION_BUS_ADDRESS") },
     }
     let _ = Path::new("");
+}
+
+#[test]
+fn watch_dark_without_bus_stores_initial_read_and_exits() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let old = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent") };
+    // Start from the opposite of the fallback read so the watcher's
+    // initial store is observable, then wait for the thread to run.
+    let cell = Arc::new(AtomicBool::new(!rusty_drive::tray::portal::read_dark()));
+    rusty_drive::tray::portal::watch_dark(cell.clone());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(
+        cell.load(Ordering::Relaxed),
+        rusty_drive::tray::portal::read_dark()
+    );
+    match old {
+        Some(v) => unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", v) },
+        None => unsafe { std::env::remove_var("DBUS_SESSION_BUS_ADDRESS") },
+    }
 }
 
 #[test]

@@ -71,6 +71,16 @@ pub enum TrayStatus {
     Paused,
 }
 
+impl TrayStatus {
+    /// True for statuses with a separate dark icon variant
+    /// (`Offline.Dark` / `Paused.Dark` in the bundled icon set); the
+    /// controller refreshes the system color scheme while one of these
+    /// is showing.
+    pub fn has_dark_variant(self) -> bool {
+        matches!(self, TrayStatus::Offline | TrayStatus::Paused)
+    }
+}
+
 /// Current sync state shown on the drive screen and mirrored onto the
 /// tray icon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

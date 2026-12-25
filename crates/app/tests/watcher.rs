@@ -8,7 +8,7 @@ use notify::event::{
     RenameMode,
 };
 use notify::{Event, EventKind};
-use rusty_drive::watch::{Debouncer, Wake, is_relevant_event};
+use rusty_drive::watch::{Debouncer, Wake, is_relevant_event, is_root_recreation_event};
 
 #[test]
 fn relevant_events_accepted() {
@@ -55,6 +55,45 @@ fn read_access_events_rejected() {
 fn rescan_flag_is_relevant() {
     let e = Event::new(EventKind::Other).set_flag(Flag::Rescan);
     assert!(is_relevant_event(&e), "rescan must always be relevant");
+}
+
+#[test]
+fn parent_watch_accepts_only_the_root_reappearing() {
+    use std::path::{Path, PathBuf};
+
+    let root = Path::new("/home/ao/Drive");
+
+    // The root itself appearing is the real wake-up.
+    let created = Event::new(EventKind::Create(CreateKind::Folder)).add_path(PathBuf::from(root));
+    assert!(is_root_recreation_event(&created, root), "root created");
+
+    let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+        .add_path(PathBuf::from("/home/ao/Drive.tmp"))
+        .add_path(PathBuf::from(root));
+    assert!(
+        is_root_recreation_event(&renamed, root),
+        "root renamed into place"
+    );
+
+    // Sibling writes in the parent (a theme switch rewrites
+    // ~/.gtkrc-2.0) must not wake the paused loop.
+    let sibling = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+        .add_path(PathBuf::from("/home/ao/.gtkrc-2.0"));
+    assert!(
+        !is_root_recreation_event(&sibling, root),
+        "sibling file write ignored"
+    );
+
+    let sibling_created = Event::new(EventKind::Create(CreateKind::File))
+        .add_path(PathBuf::from("/home/ao/other-folder"));
+    assert!(
+        !is_root_recreation_event(&sibling_created, root),
+        "sibling creation ignored"
+    );
+
+    // A lost-events rescan may have missed the root appearing.
+    let rescan = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+    assert!(is_root_recreation_event(&rescan, root), "rescan accepted");
 }
 
 #[test]
