@@ -119,22 +119,10 @@ fn icon_set_maps_statuses_and_dark_variants() {
     assert!(!set.for_status(TrayStatus::Synchronized, false).is_empty());
     assert!(!set.for_status(TrayStatus::Offline, false).is_empty());
     assert!(!set.for_status(TrayStatus::Offline, true).is_empty());
-    // Dark variants exist only for offline and paused: the dark lookup
-    // returns different pixels there, and falls back to the light icon
-    // for every other status.
-    assert_ne!(
-        set.for_status(TrayStatus::Offline, false)[0].data,
-        set.for_status(TrayStatus::Offline, true)[0].data
-    );
-    assert_ne!(
-        set.for_status(TrayStatus::Paused, false)[0].data,
-        set.for_status(TrayStatus::Paused, true)[0].data
-    );
-    assert_eq!(
-        set.for_status(TrayStatus::Synchronized, false)[0].data,
-        set.for_status(TrayStatus::Synchronized, true)[0].data
-    );
-    // Every status maps to a bundled icon, in both color schemes.
+    // Every status maps to a bundled icon in both color schemes, and the
+    // dark lookup returns different pixels exactly for the statuses
+    // flagged with a dark variant (the controller refreshes the system
+    // color scheme while one of those is showing).
     for status in [
         TrayStatus::Active,
         TrayStatus::Inactive,
@@ -145,8 +133,15 @@ fn icon_set_maps_statuses_and_dark_variants() {
         TrayStatus::Offline,
         TrayStatus::Paused,
     ] {
-        assert!(!set.for_status(status, false).is_empty(), "{status:?}");
-        assert!(!set.for_status(status, true).is_empty(), "{status:?} dark");
+        let light = set.for_status(status, false);
+        let dark = set.for_status(status, true);
+        assert!(!light.is_empty(), "{status:?}");
+        assert!(!dark.is_empty(), "{status:?} dark");
+        assert_eq!(
+            light[0].data != dark[0].data,
+            status.has_dark_variant(),
+            "{status:?}: dark pixels differ iff the status has a dark variant"
+        );
     }
 }
 

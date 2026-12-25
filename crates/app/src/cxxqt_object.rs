@@ -181,8 +181,9 @@ pub struct AppControllerRust {
     tray_tooltip: String,
     /// Last dark-scheme value applied to the tray.
     tray_dark: bool,
-    /// Cached dark-scheme result; refreshed on a background thread when
-    /// the tray transitions into the offline state.
+    /// Live dark-scheme flag, kept fresh by the portal signal watcher
+    /// started with the tray; `poll_events` re-applies the tray icon
+    /// whenever it changes.
     dark: Arc<AtomicBool>,
     /// Start with the window hidden (autostart launches with --minimized).
     start_minimized: bool,
@@ -268,11 +269,15 @@ impl qobject::AppController {
 
     /// Create the tray indicator once (Qt main thread). The tray's DBus
     /// service runs on its own thread; the handle only queues updates.
+    /// The color-scheme watcher starts alongside it and keeps the
+    /// dark-icon flag live through portal signals.
     fn ensure_tray(self: &mut Pin<&mut Self>) {
         if self.as_ref().rust().tray.is_some() {
             return;
         }
         self.as_mut().rust_mut().tray = Some(tray::spawn());
+        let cell = self.as_ref().rust().dark.clone();
+        tray::portal::watch_dark(cell);
     }
 
     /// Mirror the sync state onto the tray icon + tooltip; notify on
@@ -294,9 +299,11 @@ impl qobject::AppController {
             (tray, status, tray::tooltip(state))
         };
 
-        // Apply (mutable pass). Refresh the dark-scheme cache off the UI
-        // thread only when the status transitions into offline; skip the
-        // update when nothing visible changed.
+        // Apply (mutable pass). The signal watcher keeps `dark` fresh;
+        // the one-shot read on transitions into a status with a dark
+        // icon variant is only the fallback for sessions without the
+        // portal signal path. Skip the update when nothing visible
+        // changed.
         let (status_changed, dark) = {
             let mut pin = self.as_mut();
             let mut this = pin.as_mut().rust_mut();
@@ -304,7 +311,7 @@ impl qobject::AppController {
             let tooltip_changed = this.tray_tooltip != tooltip;
             let dark = this.dark.load(Ordering::Relaxed);
             let dark_changed = this.tray_dark != dark;
-            if status_changed && status == TrayStatus::Offline {
+            if status_changed && status.has_dark_variant() {
                 let cell = this.dark.clone();
                 std::thread::spawn(move || {
                     cell.store(tray::portal::read_dark(), Ordering::Relaxed);
@@ -466,8 +473,9 @@ impl qobject::AppController {
             }
             self.update_tray(&state);
         } else {
-            // A background dark-scheme refresh may have completed since the
-            // last state event; apply it when it changes.
+            // The signal watcher (or the transition fallback read) may
+            // have flipped `dark` since the last state event; apply it
+            // when it changes.
             let dark_changed = {
                 let this = self.as_ref();
                 let rust = this.rust();

@@ -1,4 +1,57 @@
 use rusty_drive::tray::portal::*;
+use zbus::zvariant::OwnedValue;
+
+/// A `SettingChanged` signal message with the given body.
+fn signal_msg(namespace: &str, key: &str, value: OwnedValue) -> zbus::Message {
+    zbus::Message::signal(
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+    )
+    .unwrap()
+    .build(&(namespace.to_owned(), key.to_owned(), value))
+    .unwrap()
+}
+
+#[test]
+fn classify_value_maps_portal_u32() {
+    assert_eq!(classify_value(OwnedValue::from(1u32)), Some(true));
+    assert_eq!(classify_value(OwnedValue::from(2u32)), Some(false));
+    assert_eq!(classify_value(OwnedValue::from(0u32)), None);
+    assert_eq!(classify_value(OwnedValue::from(3u32)), None);
+    assert_eq!(classify_value(OwnedValue::from(true)), None);
+}
+
+#[test]
+fn parse_signal_accepts_color_scheme_only() {
+    let msg = signal_msg(
+        "org.freedesktop.appearance",
+        "color-scheme",
+        OwnedValue::from(1u32),
+    );
+    assert_eq!(parse_signal(&msg), Some(true));
+
+    let msg = signal_msg(
+        "org.freedesktop.appearance",
+        "color-scheme",
+        OwnedValue::from(2u32),
+    );
+    assert_eq!(parse_signal(&msg), Some(false));
+
+    // Other keys or namespaces pass by unclassified.
+    let msg = signal_msg(
+        "org.freedesktop.appearance",
+        "font-antialiasing",
+        OwnedValue::from(1u32),
+    );
+    assert_eq!(parse_signal(&msg), None);
+    let msg = signal_msg(
+        "org.freedesktop.notifications",
+        "color-scheme",
+        OwnedValue::from(1u32),
+    );
+    assert_eq!(parse_signal(&msg), None);
+}
 
 #[test]
 fn color_scheme_preference_maps_to_dark() {

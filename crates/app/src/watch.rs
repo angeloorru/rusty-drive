@@ -33,6 +33,17 @@ pub fn is_relevant_event(event: &Event) -> bool {
     )
 }
 
+/// True when an event from a watched parent directory indicates the
+/// missing sync root itself reappeared (created or renamed into place),
+/// or the watcher lost events and may have missed it. Events on sibling
+/// files (a theme switch rewrites `~/.gtkrc-2.0`, shells write history
+/// files) must not wake the paused loop: they would start an announced
+/// pass that flashes the synchronizing icon and ends right back in
+/// "paused".
+pub fn is_root_recreation_event(event: &Event, root: &std::path::Path) -> bool {
+    event.need_rescan() || event.paths.iter().any(|p| p == root)
+}
+
 /// Result of one [`Debouncer::wait`] step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
