@@ -634,6 +634,12 @@ impl Service {
             }
             set.insert(segments);
         }
+        // Top-most entries only: a path under an excluded folder is
+        // already covered by the folder's entry (the picker shows such
+        // descendants as checked and disabled, so saving them would be
+        // redundant).
+        let full = set.clone();
+        set.retain(|rel| !(1..rel.len()).any(|i| full.contains(&rel[..i].to_vec())));
         let (Some(local), Some(remote)) = (
             self.settings.local_root.clone(),
             self.settings.remote_root.clone(),

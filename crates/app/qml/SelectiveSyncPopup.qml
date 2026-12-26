@@ -74,6 +74,31 @@ Popup {
         const tick = popup.toggleTick // binding dependency
         return popup.pending.indexOf(rel) >= 0
     }
+    // True when the path is excluded directly or covered by an excluded
+    // ancestor (a checked folder excludes its whole subtree).
+    function isCovered(rel) {
+        const tick = popup.toggleTick // binding dependency
+        if (popup.pending.indexOf(rel) >= 0)
+            return true
+        for (let i = 0; i < popup.pending.length; i++) {
+            if (rel.indexOf(popup.pending[i] + "/") === 0)
+                return true
+        }
+        return false
+    }
+    // How many excluded entries live inside a folder (not counting the
+    // folder's own entry): the badge that marks folders with hidden
+    // exclusions without drilling into every one.
+    function excludedUnder(rel) {
+        const tick = popup.toggleTick // binding dependency
+        let n = 0
+        for (let i = 0; i < popup.pending.length; i++) {
+            const p = popup.pending[i]
+            if (p !== rel && p.indexOf(rel + "/") === 0)
+                n++
+        }
+        return n
+    }
     function toggle(rel) {
         const i = popup.pending.indexOf(rel)
         if (i >= 0)
@@ -139,6 +164,11 @@ Popup {
             boundsBehavior: Flickable.StopAtBounds
             contentWidth: parent.width
             contentHeight: listCol.height
+            // Visible only when the list overflows: no scrollbar means
+            // everything fits, a scrollbar means there is more to scroll.
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
 
             Column {
                 id: listCol
@@ -155,9 +185,20 @@ Popup {
                     model: popup.items
                     delegate: Rectangle {
                         id: row
+                        // Covered by an excluded ancestor folder: shown
+                        // checked and disabled, the folder's own entry
+                        // already excludes it.
+                        property bool covered: popup.isCovered(modelData.rel)
+                        property bool coveredByAncestor: row.covered
+                            && !popup.isExcluded(modelData.rel)
+                        // Badge: how many exclusions live inside this
+                        // folder (shown next to the folder name).
+                        property int excludedUnder: popup.excludedUnder(
+                            modelData.rel)
                         width: listCol.width
                         height: 34
                         radius: 6
+                        opacity: row.coveredByAncestor ? 0.55 : 1
                         color: rowMouse.containsMouse ? popup.theme.hoverBg
                                                        : "transparent"
                         MouseArea {
@@ -176,18 +217,34 @@ Popup {
                             ThemeCheckBox {
                                 id: rowChk
                                 theme: popup.theme
-                                checked: popup.isExcluded(modelData.rel)
+                                checked: row.covered
+                                enabled: !row.coveredByAncestor
                                 onClicked: popup.toggle(modelData.rel)
                                 anchors.verticalCenter: parent.verticalCenter
                             }
-                            Label {
+                            Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - rowChk.width - parent.spacing
-                                elide: Text.ElideRight
-                                font.bold: modelData.is_dir
-                                color: popup.theme.text
-                                text: modelData.is_dir ? modelData.name + "/"
-                                                       : modelData.name
+                                spacing: 8
+                                Label {
+                                    width: parent.width - badge.width
+                                           - (badge.visible ? parent.spacing : 0)
+                                    elide: Text.ElideRight
+                                    font.bold: modelData.is_dir
+                                    color: row.coveredByAncestor
+                                        ? popup.theme.muted : popup.theme.text
+                                    text: modelData.is_dir ? modelData.name + "/"
+                                                           : modelData.name
+                                }
+                                Label {
+                                    id: badge
+                                    visible: modelData.is_dir
+                                        && row.excludedUnder > 0
+                                    font.pixelSize: 11
+                                    color: popup.theme.muted
+                                    text: qsTr("%1 excluded")
+                                        .arg(row.excludedUnder)
+                                }
                             }
                         }
                     }

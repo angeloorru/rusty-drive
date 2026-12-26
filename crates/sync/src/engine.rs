@@ -203,6 +203,7 @@ impl<C: DriveCli + Clone> Engine<C> {
                 .cloned()
                 .collect();
             for rel in to_drop {
+                debug!(rel = ?rel, "re-included and locally gone: dropping row, remote survives");
                 baseline.remove(&rel);
                 self.db.delete_row(&rel)?;
             }

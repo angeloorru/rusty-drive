@@ -870,6 +870,26 @@ async fn set_exclusions_validates_persists_and_publishes() {
     assert!(saved.contains(&vec!["docs".to_string(), "private".to_string()]));
     assert!(saved.contains(&vec!["video.mp4".to_string()]));
 
+    // Redundant descendants are dropped: the folder's entry already
+    // covers everything under it.
+    assert!(svc
+        .handle(Command::SetExclusions {
+            paths: vec![
+                "docs".into(),
+                "docs/private".into(),
+                "docs/private/deep".into(),
+                "video.mp4".into()
+            ]
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    let sync = state.sync.expect("sync state published");
+    assert_eq!(
+        sync.excluded,
+        vec!["docs".to_string(), "video.mp4".to_string()],
+        "top-most entries only: {sync:?}"
+    );
+
     // Invalid paths refuse with a picker error.
     assert!(svc
         .handle(Command::SetExclusions {
