@@ -18,7 +18,7 @@ use cxx_qt::Threading;
 
 use crate::service::{self, Command, ServiceHandle};
 use crate::tray::{self, TrayEvent, TrayHandle};
-use crate::uistate::{TrayStatus, UiState};
+use crate::uistate::{SyncStatus, TrayStatus, UiState};
 
 /// How long the controller waits for the service's ShutdownComplete
 /// event before quitting anyway (the actor might be stuck or dead).
@@ -127,6 +127,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "confirmLocalDeletion"]
         fn confirm_local_deletion(self: Pin<&mut AppController>);
+
+        /// Pause sync from the drive screen (same action as the tray
+        /// menu's "Pause sync").
+        #[qinvokable]
+        #[cxx_name = "pauseSync"]
+        fn pause_sync(self: Pin<&mut AppController>);
+
+        /// Resume a user-paused sync from the drive screen (same action
+        /// as the tray menu's "Resume sync").
+        #[qinvokable]
+        #[cxx_name = "resumeSync"]
+        fn resume_sync(self: Pin<&mut AppController>);
 
         #[qinvokable]
         #[cxx_name = "openLocalFolder"]
@@ -351,8 +363,24 @@ impl qobject::AppController {
         };
         // The handle only queues the update to the tray's background
         // thread, so the Qt thread never waits on DBus here.
-        tray.update(status_changed.then_some(status), tooltip, dark);
-        if status_changed && matches!(status, TrayStatus::Error | TrayStatus::Paused) {
+        let paused = state.sync.as_ref().is_some_and(|s| s.user_paused);
+        let sync_active = state
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.status != SyncStatus::Unconfigured);
+        tray.update(
+            status_changed.then_some(status),
+            tooltip,
+            dark,
+            paused,
+            sync_active,
+        );
+        // A transition into a problem state notifies; a user-initiated
+        // pause does not (the user just clicked the menu item).
+        if status_changed
+            && !(status == TrayStatus::Paused && paused)
+            && matches!(status, TrayStatus::Error | TrayStatus::Paused)
+        {
             if let Some(detail) = state.sync.as_ref().and_then(|s| s.last_result.as_deref()) {
                 tray.notify_error(detail);
             }
@@ -429,6 +457,12 @@ impl qobject::AppController {
                 TrayEvent::SyncNow => {
                     self.as_mut().rust_mut().service.send(Command::SyncNow);
                 }
+                TrayEvent::Pause => {
+                    self.as_mut().rust_mut().service.send(Command::Pause);
+                }
+                TrayEvent::Resume => {
+                    self.as_mut().rust_mut().service.send(Command::Resume);
+                }
                 TrayEvent::OpenFolder => {
                     if let Some(root) = local_root_of(&self.as_ref().rust().state) {
                         crate::opener::open_path(std::path::Path::new(&root));
@@ -451,6 +485,14 @@ impl qobject::AppController {
 
     pub fn logout(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::Logout);
+    }
+
+    pub fn pause_sync(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::Pause);
+    }
+
+    pub fn resume_sync(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::Resume);
     }
 
     pub fn sign_out(mut self: Pin<&mut Self>) {

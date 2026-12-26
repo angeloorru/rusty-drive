@@ -55,6 +55,11 @@ pub enum Command {
     RestoreFromCloud,
     /// Confirm a local deletion (the local folder scanned empty).
     ConfirmLocalDeletion,
+    /// Pause sync (tray menu): the loop stops running passes and the
+    /// choice is persisted in the settings.
+    Pause,
+    /// Resume a user-paused sync: the loop runs a pass right away.
+    Resume,
     /// Enable/disable starting at login (XDG autostart entry).
     SetAutostart(bool),
     /// Re-check the installed CLI version and freshness (login footer).

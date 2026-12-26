@@ -81,6 +81,9 @@ ApplicationWindow {
                 { status: "paused", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", emptied: true, excluded: [],
                   last_result: "Local folder is empty" },
+                { status: "paused", settled: false, local_root: "/home/ao/Drive",
+                  remote_root: "/my-files", user_paused: true, excluded: [],
+                  last_result: "Paused" },
                 { status: "offline", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", excluded: [],
                   last_result: "Offline" }
@@ -260,8 +263,10 @@ ApplicationWindow {
             return
         }
         // A paused sync (missing or emptied local folder) is a problem
-        // state: bring the window up so the user can act on it.
-        if (s.sync && s.sync.status === 'paused') {
+        // state: bring the window up so the user can act on it. A
+        // user-initiated pause is not a problem; the app stays in the
+        // tray like any other running state.
+        if (s.sync && s.sync.status === 'paused' && !s.sync.user_paused) {
             window.syncHideDone = false
             if (!window.visible) {
                 window.show()

@@ -238,6 +238,7 @@ fn paused_and_new_fields_serialize_and_deserialize_defaults() {
         sync: Some(SyncState {
             status: SyncStatus::Paused,
             emptied: true,
+            user_paused: true,
             ..Default::default()
         }),
         pair_busy: true,
@@ -246,13 +247,16 @@ fn paused_and_new_fields_serialize_and_deserialize_defaults() {
     let json = state.to_json();
     assert!(json.contains("\"status\":\"paused\""), "json: {json}");
     assert!(json.contains("\"emptied\":true"), "json: {json}");
+    assert!(json.contains("\"user_paused\":true"), "json: {json}");
     assert!(json.contains("\"pair_busy\":true"), "json: {json}");
     // Old JSON without the new fields still parses (serde defaults).
     let old = r#"{"screen":"drive","busy":false,"cli_tested":null,"cli_freshness":null,"error":null,"login_url":null,"cli_version":null,"cli_untested":false,"sync":{"status":"paused","local_root":null,"remote_root":null,"last_result":null,"settled":false,"autostart":false}}"#;
     let parsed: UiState = serde_json::from_str(old).unwrap();
     assert_eq!(parsed.screen, Screen::Drive);
     assert!(!parsed.pair_busy);
-    assert!(!parsed.sync.unwrap().emptied);
+    let sync = parsed.sync.unwrap();
+    assert!(!sync.emptied);
+    assert!(!sync.user_paused);
     assert!(parsed.profile_image_url.is_none());
     assert!(parsed.profile_error.is_none());
 }
@@ -282,16 +286,19 @@ fn settings_roundtrip_persists_to_config_dir() {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/test/Drive".into()),
         remote_root: Some("/my-files/Synced".into()),
+        paused: true,
         account_cache: None,
         profile_image_ext: None,
     };
     rusty_drive::settings::save(&settings).unwrap();
     let loaded = rusty_drive::settings::load();
     assert_eq!(loaded.cli_path.as_deref(), Some("/usr/bin/proton-drive"));
+    assert!(loaded.paused, "pause flag round-trips");
 
     // Saving again (atomic rename over existing file) keeps working.
     rusty_drive::settings::save(&Settings::default()).unwrap();
     assert_eq!(rusty_drive::settings::load().cli_path, None);
+    assert!(!rusty_drive::settings::load().paused, "defaults unpause");
 }
 
 #[test]

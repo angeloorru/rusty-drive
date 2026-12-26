@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
 use crate::settings::{AccountCache, Settings};
-use crate::uistate::{Screen, SyncState, UiState};
+use crate::uistate::{Screen, SyncState, SyncStatus, UiState};
 
 #[doc(hidden)]
 pub mod account;
@@ -175,6 +175,18 @@ impl Service {
         }
         let detail = update.detail.clone();
         let cli_missing = update.cli_missing;
+        // The user just paused (or the loop started paused): every update
+        // the loop still sends predates its own Pause hint (a pass in
+        // flight, its outcome, or apply progress). Drop them so the
+        // paused icon does not flicker back to synchronizing; the loop's
+        // Paused report (and everything after a Resume) still passes.
+        if self.sync.user_paused && update.status != SyncStatus::Paused {
+            debug!(
+                status = ?update.status,
+                "dropping sync update while user-paused"
+            );
+            return;
+        }
         self.sync.status = update.status;
         self.sync.phase = update.phase;
         self.sync.last_result = update.detail;
@@ -232,6 +244,42 @@ impl Service {
         }
     }
 
+    /// User pause / resume from the tray menu. Persists the choice (the
+    /// next loop starts paused) and forwards the hint to the running
+    /// loop. The state is published optimistically so the tray flips to
+    /// the paused icon immediately; `apply_sync_update` drops the loop's
+    /// stale pre-pause updates until its own Paused report arrives.
+    #[doc(hidden)]
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.sync.user_paused == paused {
+            return;
+        }
+        // Pausing only makes sense with a live loop: without one it would
+        // mask the loop's real state (a setup form, or an init error).
+        if self.sync.status == SyncStatus::Unconfigured || self.sync_hints.is_none() {
+            debug!("no running sync loop; ignoring pause toggle");
+            return;
+        }
+        let mut new_settings = self.settings.clone();
+        new_settings.paused = paused;
+        if let Err(e) = crate::settings::save(&new_settings) {
+            self.set_error(format!("Cannot save settings: {e}"));
+            return;
+        }
+        self.settings = new_settings;
+        self.sync.user_paused = paused;
+        if paused {
+            self.sync.status = SyncStatus::Paused;
+            self.sync.phase = None;
+            self.sync.settled = false;
+            self.sync.last_result = Some(crate::uistate::PAUSED_DETAIL.into());
+        }
+        self.publish_current();
+        if let Some(hints) = &self.sync_hints {
+            let _ = hints.send(if paused { Hint::Pause } else { Hint::Resume });
+        }
+    }
+
     /// Handle one command; returns false when the actor should stop.
     #[doc(hidden)]
     pub async fn handle(&mut self, cmd: Command) -> bool {
@@ -272,6 +320,8 @@ impl Service {
             }
             Command::RestoreFromCloud => self.forward_hint(Hint::RestoreFromCloud),
             Command::ConfirmLocalDeletion => self.forward_hint(Hint::ConfirmLocalDeletion),
+            Command::Pause => self.set_paused(true),
+            Command::Resume => self.set_paused(false),
             Command::SetAutostart(enabled) => self.set_autostart(enabled),
             Command::CheckCli => self.check_cli().await,
             Command::ClearError => {

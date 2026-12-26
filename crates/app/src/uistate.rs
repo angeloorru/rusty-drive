@@ -10,6 +10,8 @@ pub const SCANNING_DETAIL: &str = "Scanning…";
 pub const SYNCING_DETAIL: &str = "Syncing…";
 /// Detail sent when a pass settled with nothing to do.
 pub const UP_TO_DATE_DETAIL: &str = "Up to date";
+/// Detail shown while the user has paused sync from the tray menu.
+pub const PAUSED_DETAIL: &str = "Paused";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,8 +41,10 @@ pub enum SyncStatus {
     /// The last remote scan was incomplete.
     Warning,
     Error,
-    /// Sync is paused until the user acts: the local folder is missing or
-    /// scanned empty while the baseline is non-empty.
+    /// Sync is paused: either the user paused it from the tray menu
+    /// (`user_paused` in [`SyncState`]), or the engine stopped because
+    /// the local folder is missing or scanned empty while the baseline
+    /// is non-empty.
     Paused,
 }
 
@@ -101,6 +105,11 @@ pub struct SyncState {
     /// the user must confirm the deletion or restore from the cloud.
     #[serde(default)]
     pub emptied: bool,
+    /// True while the user has paused sync (tray menu). Distinct from the
+    /// engine-paused problem states above: user pause is a request, not a
+    /// fault, so the UI shows a resume action instead of a warning.
+    #[serde(default)]
+    pub user_paused: bool,
     /// Excluded rel paths ("/"-joined, sorted): never synced either way.
     #[serde(default)]
     pub excluded: Vec<String>,

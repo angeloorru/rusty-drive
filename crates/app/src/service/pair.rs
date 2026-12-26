@@ -117,6 +117,9 @@ impl Service {
         let mut new_settings = self.settings.clone();
         new_settings.local_root = Some(local_key.clone());
         new_settings.remote_root = Some(remote_key.clone());
+        // (Re)configuring the pair starts a fresh sync: a persisted pause
+        // from the previous pair does not carry over.
+        new_settings.paused = false;
         crate::settings::save(&new_settings).map_err(|e| format!("Cannot save settings: {e}"))?;
         self.settings = new_settings;
         self.state.error = None;
@@ -144,14 +147,27 @@ impl Service {
         let updates = self.internal_tx.clone();
         let updates_for_exit = self.internal_tx.clone();
         let excluded = exclusions::pair_excluded_from_db(&local_key, &remote_key);
+        // A persisted user pause starts the new loop paused: the initial
+        // hint below is Pause instead of Sync and the loop reports the
+        // paused state before ever running a pass.
+        let start_paused = self.settings.paused;
         let mut state = self.sync.clone();
-        state.status = SyncStatus::Running;
+        state.status = if start_paused {
+            SyncStatus::Paused
+        } else {
+            SyncStatus::Running
+        };
         state.phase = None;
         state.local_root = Some(local_key);
         state.remote_root = Some(remote_key);
-        state.last_result = None;
+        state.last_result = if start_paused {
+            Some(crate::uistate::PAUSED_DETAIL.into())
+        } else {
+            None
+        };
         state.settled = false;
         state.emptied = false;
+        state.user_paused = start_paused;
         state.excluded = excluded;
         self.sync = state;
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -184,8 +200,12 @@ impl Service {
         self.sync_hints = Some(hint_tx.clone());
         self.sync_shutdown = Some(shutdown_tx);
         // First pass runs immediately (the loop otherwise waits for the
-        // timer or a watcher event).
-        let _ = hint_tx.send(Hint::Sync);
+        // timer or a watcher event); a persisted pause suppresses it.
+        let _ = hint_tx.send(if start_paused {
+            Hint::Pause
+        } else {
+            Hint::Sync
+        });
         self.publish_current();
     }
 

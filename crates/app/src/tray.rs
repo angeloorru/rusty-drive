@@ -30,6 +30,10 @@ pub enum TrayEvent {
     SyncNow,
     OpenFolder,
     ShowWindow,
+    /// User paused sync from the tray menu.
+    Pause,
+    /// User resumed a paused sync from the tray menu.
+    Resume,
     Quit,
 }
 
@@ -60,6 +64,13 @@ pub struct TrayState {
     #[doc(hidden)]
     pub tooltip: String,
     dark: bool,
+    /// The user paused sync: the menu offers "Resume sync" and "Sync now"
+    /// is disabled.
+    #[doc(hidden)]
+    pub paused: bool,
+    /// A sync pair is configured: show the pause/resume item.
+    #[doc(hidden)]
+    pub sync_active: bool,
 }
 
 impl Default for TrayState {
@@ -70,6 +81,8 @@ impl Default for TrayState {
             status: TrayStatus::Inactive,
             tooltip: "Rusty Drive".into(),
             dark: false,
+            paused: false,
+            sync_active: false,
         }
     }
 }
@@ -103,13 +116,43 @@ impl ksni::Tray for TrayState {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut items = vec![
             standard("Show window", |_| push_event(TrayEvent::ShowWindow)),
             standard("Open synced folder", |_| push_event(TrayEvent::OpenFolder)),
-            standard("Sync now", |_| push_event(TrayEvent::SyncNow)),
-            MenuItem::Separator,
-            standard("Quit", |_| push_event(TrayEvent::Quit)),
-        ]
+            StandardItem {
+                label: "Sync now".into(),
+                // While paused the loop ignores sync hints: gray it out.
+                enabled: !self.paused,
+                activate: Box::new(|_| push_event(TrayEvent::SyncNow)),
+                ..Default::default()
+            }
+            .into(),
+        ];
+        if self.sync_active {
+            let paused = self.paused;
+            items.push(
+                StandardItem {
+                    label: if paused {
+                        "Resume sync".into()
+                    } else {
+                        "Pause sync".into()
+                    },
+                    enabled: true,
+                    activate: Box::new(move |_| {
+                        push_event(if paused {
+                            TrayEvent::Resume
+                        } else {
+                            TrayEvent::Pause
+                        })
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        items.push(MenuItem::Separator);
+        items.push(standard("Quit", |_| push_event(TrayEvent::Quit)));
+        items
     }
 
     /// Left click: same behavior as the old QSystemTrayIcon::Trigger.
@@ -134,6 +177,10 @@ struct TrayMsg {
     status: Option<TrayStatus>,
     tooltip: String,
     dark: bool,
+    /// The user paused sync (menu label + "Sync now" disabled).
+    paused: bool,
+    /// A sync pair is configured (show the pause/resume item).
+    sync_active: bool,
 }
 
 /// How long [`spawn`] waits to learn whether the tray service started.
@@ -153,14 +200,23 @@ pub struct TrayHandle {
 
 impl TrayHandle {
     /// Apply a status change (None = status unchanged) and tooltip, plus
-    /// the dark flag for the dark icon variants. No-op when the DBus
-    /// service could not start.
-    pub fn update(&self, status: Option<TrayStatus>, tooltip: String, dark: bool) {
+    /// the dark flag for the dark icon variants and the pause menu state.
+    /// No-op when the DBus service could not start.
+    pub fn update(
+        &self,
+        status: Option<TrayStatus>,
+        tooltip: String,
+        dark: bool,
+        paused: bool,
+        sync_active: bool,
+    ) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(TrayMsg {
                 status,
                 tooltip,
                 dark,
+                paused,
+                sync_active,
             });
         }
     }
@@ -200,6 +256,8 @@ pub fn spawn() -> TrayHandle {
                         status,
                         tooltip,
                         dark,
+                        paused,
+                        sync_active,
                     }) = rx.recv()
                     {
                         handle.update(|t| {
@@ -208,6 +266,8 @@ pub fn spawn() -> TrayHandle {
                             }
                             t.tooltip = tooltip;
                             t.dark = dark;
+                            t.paused = paused;
+                            t.sync_active = sync_active;
                         });
                     }
                 }

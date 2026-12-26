@@ -61,9 +61,9 @@ fn tray_service_spawns_and_accepts_updates() {
     let handle = rusty_drive::tray::spawn();
     // Updates are no-ops whether or not the service came up; they must
     // never panic, with and without a status change.
-    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false);
-    handle.update(None, "Proton Drive\ntest".into(), true);
-    handle.update(Some(TrayStatus::Offline), "Rusty Drive".into(), true);
+    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false, false, true);
+    handle.update(None, "Proton Drive\ntest".into(), true, false, false);
+    handle.update(Some(TrayStatus::Offline), "Rusty Drive".into(), true, false, true);
     handle.notify_error("boom");
     // read_dark must return promptly either way.
     let _ = rusty_drive::tray::portal::read_dark();
@@ -120,7 +120,7 @@ fn tray_spawn_without_bus_yields_noop_handle() {
     // The service failed to start: the handle reports unavailable and
     // updates are silent no-ops.
     assert!(!handle.available);
-    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false);
+    handle.update(Some(TrayStatus::Active), "Rusty Drive".into(), false, false, true);
     handle.notify_error("detail");
     match old {
         Some(v) => unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", v) },
