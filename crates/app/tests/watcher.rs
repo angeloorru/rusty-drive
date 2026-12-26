@@ -8,7 +8,8 @@ use notify::event::{
     RenameMode,
 };
 use notify::{Event, EventKind};
-use rusty_drive::watch::{Debouncer, Wake, is_relevant_event, is_root_recreation_event};
+use rusty_drive::watch::{Debouncer, Wake, event_fully_excluded, is_relevant_event,
+                            is_root_recreation_event};
 
 #[test]
 fn relevant_events_accepted() {
@@ -175,4 +176,62 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
     let mut ev = Event::new(EventKind::Other).set_flag(Flag::Rescan);
     ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
     assert!(is_relevant_event(&ev));
+}
+
+#[test]
+fn events_under_excluded_paths_are_fully_excluded() {
+    use std::collections::HashSet;
+    let root = std::path::Path::new("/root/docs");
+    let exclusions: HashSet<Vec<String>> = [vec!["frozen".to_string()]]
+        .into_iter()
+        .collect();
+    let ev = |paths: &[&str]| {
+        let mut e = Event::new(EventKind::Remove(RemoveKind::File));
+        e.paths = paths.iter().map(|p| root.join(p)).collect();
+        e
+    };
+    // Deleting or editing anything under the excluded folder is noise.
+    assert!(event_fully_excluded(
+        &ev(&["frozen/a.txt"]),
+        root,
+        &exclusions
+    ));
+    assert!(event_fully_excluded(
+        &ev(&["frozen/sub", "frozen/sub/b.txt"]),
+        root,
+        &exclusions
+    ));
+    // The excluded path itself is noise too (the engine prunes it); its
+    // siblings and paths outside the root still wake the loop.
+    assert!(event_fully_excluded(
+        &ev(&["frozen"]),
+        root,
+        &exclusions
+    ));
+    assert!(!event_fully_excluded(
+        &ev(&["real.txt"]),
+        root,
+        &exclusions
+    ));
+    assert!(!event_fully_excluded(
+        &ev(&["frozen/a.txt", "real.txt"]),
+        root,
+        &exclusions
+    ));
+    let outside = Event {
+        kind: EventKind::Remove(RemoveKind::File),
+        paths: vec![std::path::PathBuf::from("/elsewhere/a.txt")],
+        attrs: Default::default(),
+    };
+    assert!(!event_fully_excluded(
+        &outside,
+        root,
+        &exclusions
+    ));
+    // An empty exclusion set never filters.
+    assert!(!event_fully_excluded(
+        &ev(&["frozen/a.txt"]),
+        root,
+        &HashSet::new()
+    ));
 }

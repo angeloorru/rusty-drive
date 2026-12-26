@@ -56,6 +56,37 @@ pub fn is_root_recreation_event(event: &Event, root: &std::path::Path) -> bool {
     event.need_rescan() || event.paths.iter().any(|p| p == root)
 }
 
+/// True when every path of the event lies under an excluded rel path
+/// (relative to the sync root). Events under excluded subtrees are pure
+/// noise: the engine prunes those paths from its scans, so a pass would
+/// find nothing; the loop should not even wake. Paths outside the root
+/// are never covered (the parent-watch logic handles those separately).
+pub fn event_fully_excluded(
+    event: &Event,
+    root: &std::path::Path,
+    exclusions: &std::collections::HashSet<Vec<String>>,
+) -> bool {
+    if exclusions.is_empty() || event.paths.is_empty() {
+        return false;
+    }
+    let covered = |path: &std::path::Path| {
+        let rel: Vec<String> = path
+            .strip_prefix(root)
+            .map(|r| {
+                r.components()
+                    .filter_map(|c| c.as_os_str().to_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if rel.is_empty() {
+            return false; // outside the root: not covered by exclusions
+        }
+        exclusions.contains(&rel)
+            || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
+    };
+    event.paths.iter().all(|p| covered(p.as_path()))
+}
+
 /// Result of one [`Debouncer::wait`] step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
