@@ -79,17 +79,25 @@ fn menu_hides_pause_without_a_sync_pair() {
 fn menu_shows_pause_when_active_and_resume_when_paused() {
     let mut tray = state();
     tray.sync_active = true;
-    assert!(menu_items(&tray)
-        .iter()
-        .any(|(label, enabled)| label == "Pause sync" && *enabled));
+    assert!(
+        menu_items(&tray)
+            .iter()
+            .any(|(label, enabled)| label == "Pause sync" && *enabled)
+    );
     tray.paused = true;
     let items = menu_items(&tray);
-    assert!(items
-        .iter()
-        .any(|(label, enabled)| label == "Resume sync" && *enabled));
+    assert!(
+        items
+            .iter()
+            .any(|(label, enabled)| label == "Resume sync" && *enabled)
+    );
     assert!(!items.iter().any(|(label, _)| label == "Pause sync"));
     // "Sync now" is grayed out while paused.
-    assert!(items.iter().any(|(label, enabled)| label == "Sync now" && !enabled));
+    assert!(
+        items
+            .iter()
+            .any(|(label, enabled)| label == "Sync now" && !enabled)
+    );
 }
 
 /// (label, enabled) pairs for the current menu.

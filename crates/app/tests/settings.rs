@@ -94,7 +94,10 @@ fn legacy_settings_without_profile_image_load_with_none() {
 
     let loaded = settings::load();
     assert!(loaded.profile_image_ext.is_none());
-    assert!(!loaded.paused, "legacy JSON defaults the pause flag to false");
+    assert!(
+        !loaded.paused,
+        "legacy JSON defaults the pause flag to false"
+    );
 }
 
 #[test]

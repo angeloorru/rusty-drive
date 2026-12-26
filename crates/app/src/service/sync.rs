@@ -88,11 +88,7 @@ impl SyncUpdate {
     /// The paused report the loop sends when it processes a pause hint.
     #[doc(hidden)]
     pub fn user_paused() -> Self {
-        Self::new(
-            SyncStatus::Paused,
-            crate::uistate::PAUSED_DETAIL,
-            false,
-        )
+        Self::new(SyncStatus::Paused, crate::uistate::PAUSED_DETAIL, false)
     }
 
     pub(super) fn with_cli_missing(mut self, cli_missing: bool) -> Self {

@@ -1590,7 +1590,11 @@ async fn stale_updates_are_dropped_while_user_paused() {
     // A pass outcome (or progress report) that predates the Pause hint
     // must not overwrite the paused state...
     service
-        .apply_sync_update(SyncUpdate::new(SyncStatus::Running, "Applied 3 operations", true))
+        .apply_sync_update(SyncUpdate::new(
+            SyncStatus::Running,
+            "Applied 3 operations",
+            true,
+        ))
         .await;
     assert_eq!(service.sync.status, SyncStatus::Paused);
     assert_eq!(service.sync.last_result, None);
