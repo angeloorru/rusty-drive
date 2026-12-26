@@ -35,19 +35,23 @@ fn is_pdw_tmp_sibling(name: &str) -> bool {
         .is_some_and(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
 }
 
-/// True for editor swap/lock/backup files (Kate's `.name.kate-swp`, vim
-/// `.swp`/`.swo`, LibreOffice's `.~lock.name#`, `~` backups, emacs `.#`
-/// locks and `#...#` autosaves, glib atomic-write streams) and other
-/// in-progress temporaries (partial browser downloads, `.fuse_hidden`
-/// and `.nfs` leftovers). They exist only while a file is being edited
-/// or written: syncing them churns the cloud and wakes a pass on every
-/// keystroke. The real file's save is the event worth syncing.
+/// True for editor swap/lock files (Kate's `.name.kate-swp`, vim
+/// `.swp`/`.swo`, LibreOffice's `.~lock.name#`, emacs `.#` locks and
+/// `#...#` autosaves, glib atomic-write streams) and other in-progress
+/// temporaries (partial browser downloads, `.fuse_hidden` and `.nfs`
+/// leftovers). They exist only while a file is being edited or written:
+/// syncing them churns the cloud and wakes a pass on every keystroke.
+/// The real file's save is the event worth syncing.
+///
+/// Deliberately absent: `~` backups (users rename files to `name~` on
+/// purpose and expect the backup to sync, not the cloud copy to be
+/// trashed). Callers apply this to regular files only, never to
+/// directories.
 #[doc(hidden)]
 pub fn is_editor_temp(name: &str) -> bool {
     name.ends_with(".kate-swp")
         || name.ends_with(".swp")
         || name.ends_with(".swo")
-        || name.ends_with('~')
         || name.starts_with(".#")
         || name.starts_with(".~lock.")
         || (name.starts_with('#') && name.ends_with('#') && name.len() > 1)
@@ -96,12 +100,6 @@ pub fn scan_local(
                 skipped.insert(rel_child);
                 continue;
             }
-            if is_editor_temp(name) {
-                let mut rel_child = rel.clone();
-                rel_child.push(name.to_owned());
-                skipped.insert(rel_child);
-                continue;
-            }
             let mut rel_child = rel.clone();
             rel_child.push(name.to_owned());
             if exclusions.contains(&rel_child) {
@@ -111,6 +109,8 @@ pub fn scan_local(
             }
             let meta = entry.metadata().map_err(|e| scan_error(&entry.path(), e))?;
             if meta.is_dir() {
+                // Directories are never editor temps (a folder named
+                // `assets.part` is a real folder).
                 out.insert(
                     rel_child.clone(),
                     LocalStat {
@@ -121,6 +121,10 @@ pub fn scan_local(
                 );
                 stack.push((entry.path(), rel_child));
             } else if meta.is_file() {
+                if is_editor_temp(name) {
+                    skipped.insert(rel_child);
+                    continue;
+                }
                 out.insert(
                     rel_child,
                     LocalStat {
@@ -270,6 +274,13 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                 }
                 let mut rel_child = rel.clone();
                 rel_child.push(name.clone());
+                if is_editor_temp(&name) {
+                    // Symmetric with the local scan: a remote `.part` or
+                    // swap file never downloads, and never needs a local
+                    // counterpart.
+                    debug!(rel = ?rel_child, "skipping editor-temp remote node");
+                    continue;
+                }
                 if exclusions.contains(&rel_child) {
                     debug!(rel = ?rel_child, "skipping excluded remote node");
                     continue; // never listed further, never in the tree

@@ -103,7 +103,6 @@ fn proton_doc_detection_uses_media_type() {
         size: None,
         claimed_size: None,
         modification_time: None,
-        claimed_modification_time: None,
         media_type: media.map(|m| m.to_owned()),
         is_shared: false,
         trash_time: None,

@@ -28,7 +28,6 @@ fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
         size: None,
         claimed_size: None,
         modification_time: Some("2026-01-01T00:00:00.000Z".into()),
-        claimed_modification_time: None,
         media_type: None,
         is_shared: false,
         trash_time: None,

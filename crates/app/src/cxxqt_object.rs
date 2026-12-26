@@ -667,8 +667,12 @@ impl qobject::AppController {
     }
 
     pub fn set_exclusions(mut self: Pin<&mut Self>, paths: cxx_qt_lib::QString) {
-        let parsed: Result<Vec<String>, _> = serde_json::from_str(&paths.to_string());
-        let paths = parsed.unwrap_or_default();
+        // A malformed payload must never clear the exclusion set:
+        // unwrap_or_default() would turn garbage into SetExclusions([]).
+        let Ok(paths) = serde_json::from_str::<Vec<String>>(&paths.to_string()) else {
+            tracing::warn!("setExclusions: malformed payload ignored");
+            return;
+        };
         self.as_mut()
             .rust_mut()
             .service

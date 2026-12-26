@@ -79,10 +79,11 @@ ApplicationWindow {
                   remote_root: "/my-files", last_result: "Scanning…",
                   excluded: ["docs", "docs/a.txt"] },
                 { status: "paused", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", emptied: true,
+                  remote_root: "/my-files", emptied: true, excluded: [],
                   last_result: "Local folder is empty" },
                 { status: "offline", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", last_result: "Offline" }
+                  remote_root: "/my-files", excluded: [],
+                  last_result: "Offline" }
             ]
             window.appState = window.smokeAccountState
             const accountObj = driveComp.createObject(window, {})

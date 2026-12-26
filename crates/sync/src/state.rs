@@ -101,9 +101,6 @@ impl StateDb {
                         uid: r.get(4)?,
                         is_dir: r.get::<_, i64>(5)? != 0,
                         fingerprint: r.get(6)?,
-                        // Not persisted: upload verification only ever
-                        // uses fresh scan stats.
-                        claimed_mtime: None,
                     },
                     remote_missing: r.get(7)?,
                 },

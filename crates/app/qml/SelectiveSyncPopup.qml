@@ -69,6 +69,13 @@ Popup {
         if (popup.opened)
             popup.close()
     }
+    // Saving the same canonical set again must still close the popup:
+    // the service bumps the save generation on every successful save.
+    property int saveGen: popup.picker.saveGen || 0
+    onSaveGenChanged: {
+        if (popup.opened)
+            popup.close()
+    }
 
     function isExcluded(rel) {
         const tick = popup.toggleTick // binding dependency

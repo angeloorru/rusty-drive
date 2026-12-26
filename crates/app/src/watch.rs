@@ -21,7 +21,10 @@ pub const QUIET_PERIOD: Duration = Duration::from_millis(500);
 /// LibreOffice open documents with write access even when nothing is
 /// written, so closing an unmodified file fires it, while every actual
 /// write already fires Modify (and new/atomic saves fire Create or
-/// Rename). A Flag::Rescan (events were lost) is always relevant.
+/// Rename). Known tradeoff: mmap-based writers (MAP_SHARED without
+/// msync) emit only Close(Write); their changes wait for the timer poll
+/// (up to the idle backoff) instead of an instant pass. A Flag::Rescan
+/// (events were lost) is always relevant.
 ///
 /// Editor swap/lock files (`.name.kate-swp` and friends) are dropped
 /// unless the event also touches a real path: they change on every

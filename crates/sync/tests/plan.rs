@@ -23,7 +23,6 @@ fn rstat(uid: &str, is_dir: bool, size: u64, mtime: &str) -> RemoteStat {
         } else {
             format!("{size}:{mtime}")
         },
-        claimed_mtime: None,
     }
 }
 
@@ -108,6 +107,7 @@ impl InputBuilder {
             complete_scan: self.complete_scan,
             policy: self.policy,
             skipped: &self.skipped,
+            excluded: &Default::default(),
         })
     }
 }

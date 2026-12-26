@@ -85,7 +85,6 @@ fn root_node() -> RemoteNode {
         size: None,
         claimed_size: None,
         modification_time: Some("0".into()),
-        claimed_modification_time: None,
         media_type: None,
         is_shared: false,
         trash_time: None,
@@ -232,17 +231,6 @@ impl InMemoryCli {
         (now.to_string(), now)
     }
 
-    /// The local file's modification time as an epoch-ms string. File
-    /// uploads carry it as the CLAIMED source mtime (like the real CLI's
-    /// `activeRevision.claimedModificationTime`); the node's
-    /// `modification_time` stays the upload-time stamp.
-    fn source_mtime_ms(meta: &std::fs::Metadata) -> String {
-        meta.modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| (d.as_millis() as u64).to_string())
-            .unwrap_or_else(|| "0".into())
-    }
 
     /// Resolve a remote path to a uid.
     async fn resolve(&self, path: &RemotePath) -> Result<String> {
@@ -377,8 +365,6 @@ impl InMemoryCli {
         } else if meta.is_file() {
             let bytes = tokio::fs::read(local).await?;
             let size = bytes.len() as u64;
-            // The claimed source mtime mirrors the real CLI.
-            let source_mtime = Self::source_mtime_ms(&meta);
 
             let fs = self.fs.lock().await;
             let children = fs.children.get(parent_uid).cloned().unwrap_or_default();
@@ -403,8 +389,6 @@ impl InMemoryCli {
                         node.size = Some(size);
                         node.claimed_size = Some(size);
                         node.modification_time = Some(self.next_mtime().0);
-                        // claimedModificationTime is set at node creation
-                        // and preserved across revisions (real CLI).
                     }
                     counters.0 += 1;
                     counters.1 += size;
@@ -435,8 +419,7 @@ impl InMemoryCli {
                             size: Some(size),
                             claimed_size: Some(size),
                             modification_time: Some(mtime),
-                            claimed_modification_time: Some(source_mtime.clone()),
-                            media_type: None,
+                                                media_type: None,
                             is_shared: false,
                             trash_time: None,
                         },
@@ -465,8 +448,7 @@ impl InMemoryCli {
                     size: Some(size),
                     claimed_size: Some(size),
                     modification_time: Some(mtime),
-                    claimed_modification_time: Some(source_mtime),
-                    media_type: None,
+                                media_type: None,
                     is_shared: false,
                     trash_time: None,
                 },
@@ -508,8 +490,7 @@ impl InMemoryCli {
                 size: None,
                 claimed_size: None,
                 modification_time: Some(mtime),
-                claimed_modification_time: None,
-                media_type: None,
+                        media_type: None,
                 is_shared: false,
                 trash_time: None,
             },
@@ -709,8 +690,7 @@ impl DriveCli for InMemoryCli {
             size: None,
             claimed_size: None,
             modification_time: Some(mtime),
-            claimed_modification_time: None,
-            media_type: None,
+                media_type: None,
             is_shared: false,
             trash_time: None,
         };

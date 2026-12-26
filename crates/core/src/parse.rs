@@ -119,13 +119,11 @@ pub fn node(v: &Value) -> Result<RemoteNode> {
 
     let mut size = opt_u64(v, &["size", "totalStorageSize"]);
     let mut claimed_size = None;
-    let mut claimed_modification_time = None;
     if let Some(rev) = pick_path(v, &["activeRevision"]) {
         if size.is_none() {
             size = opt_u64(rev, &["storageSize"]);
         }
         claimed_size = opt_u64(rev, &["claimedSize"]);
-        claimed_modification_time = opt_scalar(rev, &["claimedModificationTime"]);
     }
 
     Ok(RemoteNode {
@@ -136,7 +134,6 @@ pub fn node(v: &Value) -> Result<RemoteNode> {
         size,
         claimed_size,
         modification_time: opt_scalar(v, &["modificationTime", "modified", "fileModTime", "mtime"]),
-        claimed_modification_time,
         media_type: opt_str(v, &["mediaType", "mimeType"]),
         is_shared: opt_bool(v, &["isShared", "shared"]),
         trash_time: opt_scalar(v, &["trashTime", "trashedAt"]),

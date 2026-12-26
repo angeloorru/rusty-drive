@@ -13,8 +13,7 @@ fn row(rel: &[&str], missing: u32) -> BaselineRow {
             uid: "u1".into(),
             is_dir: false,
             fingerprint: "5:2026-01-01T00:00:00.000Z".into(),
-            claimed_mtime: None,
-        },
+            },
         remote_missing: missing,
     }
 }

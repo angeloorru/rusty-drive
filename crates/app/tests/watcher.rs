@@ -150,7 +150,7 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
     use std::path::PathBuf;
     // A pure swap-file event (every keystroke while editing) must not
     // wake a pass.
-    for name in [".a.txt.kate-swp", ".a.txt.swp", "a.txt~", ".#a.txt",
+    for name in [".a.txt.kate-swp", ".a.txt.swp", ".#a.txt",
                  "#a.txt#", ".goutputstream-XXXXXX", ".~lock.a.odt#",
                  "video.mp4.part", "big.zip.crdownload", ".fuse_hidden001"] {
         let mut ev = Event::new(EventKind::Create(CreateKind::File));
@@ -160,6 +160,11 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
             "editor temp must not wake a pass: {name}"
         );
     }
+    // Deliberate `~` backups are real files: they sync like anything else.
+    let mut ev = Event::new(EventKind::Create(CreateKind::File));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt~"));
+    assert!(is_relevant_event(&ev), "tilde backups must sync");
+
     // The real file's save (a data write) is relevant.
     let mut ev = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
     ev.paths.push(PathBuf::from("/root/docs/a.txt"));

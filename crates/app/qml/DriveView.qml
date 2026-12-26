@@ -175,6 +175,9 @@ Item {
         property string remotePath: "/my-files"
         property string errorText: ""
         property int headingPixelSize: 24
+        // Selective sync applies to a configured pair: the setup form
+        // (no pair yet) hides the card instead of failing on save.
+        property bool pairConfigured: true
 
         signal localEdited(string value)
         signal remoteEdited(string value)
@@ -283,10 +286,12 @@ Item {
                         width: parent.width
                         // The picker trigger while nothing is excluded
                         // yet: a radio fits the "what should sync" choice.
-                        visible: !(root.sync.excluded
-                                   && root.sync.excluded.length > 0)
+                        visible: form.pairConfigured
+                                 && !((root.sync.excluded || []).length > 0)
                         title: qsTr("Selective sync")
-                        subtitle: qsTr("Choose folders and files to exclude")
+                        subtitle: form.remotePath !== "/my-files"
+                            ? form.remotePath // legacy pair: show its value
+                            : qsTr("Choose folders and files to exclude")
                         onClicked: root.selectiveSyncRequested()
                     }
                     // Once exclusions exist the choice is made: the radio
@@ -295,8 +300,8 @@ Item {
                     // button.
                     Rectangle {
                         id: selectiveManage
-                        visible: root.sync.excluded
-                                 && root.sync.excluded.length > 0
+                        visible: form.pairConfigured
+                                 && (root.sync.excluded || []).length > 0
                         width: parent.width
                         height: manageRow.implicitHeight + 24
                         radius: 8
@@ -364,8 +369,14 @@ Item {
                                 }
                                 SelectableText {
                                     theme: root.theme
-                                    text: qsTr("%1 folder(s) or file(s) excluded")
-                                        .arg(root.sync.excluded.length)
+                                    text: {
+                                        const n = (root.sync.excluded || []).length
+                                        const base = qsTr("%1 folder(s) or file(s) excluded")
+                                            .arg(n)
+                                        return form.remotePath !== "/my-files"
+                                            ? base + " · " + form.remotePath
+                                            : base
+                                    }
                                     color: theme.muted
                                     font.pixelSize: 12
                                     width: parent.width
@@ -425,6 +436,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 40
                 anchors.horizontalCenter: parent.horizontalCenter
+                pairConfigured: false // selective sync comes after first sync
                 heading: qsTr("Sync a folder with Rusty Drive")
                 headingPixelSize: 24
                 description: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")

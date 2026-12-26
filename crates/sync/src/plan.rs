@@ -40,6 +40,10 @@ pub struct PlanInput<'a> {
     /// these paths is locally present and unchanged: never plan deletions
     /// (or anything else) for it.
     pub skipped: &'a HashSet<RelPath>,
+    /// Excluded rel paths (frozen on both sides). Scans prune them, so
+    /// they never appear in the trees; the planner uses this only to keep
+    /// conflict-copy names away from excluded siblings.
+    pub excluded: &'a HashSet<RelPath>,
 }
 
 #[doc(hidden)]
@@ -307,13 +311,21 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
     let order = ordered_paths(input.baseline, input.local, input.remote);
 
     // Names already taken anywhere in the tree, used to pick conflict copy
-    // names without rescanning both sides once per conflict.
-    let taken: HashSet<String> = input
+    // names without rescanning both sides once per conflict. Excluded
+    // paths are pruned from the scans but their names still exist on both
+    // sides: a conflict copy must never take one (writing to an excluded
+    // path would violate the exclusion).
+    let mut taken: HashSet<String> = input
         .local
         .keys()
         .chain(input.remote.keys())
         .map(|p| p.last().cloned().unwrap_or_default())
         .collect();
+    for rel in input.excluded {
+        if let Some(name) = rel.last() {
+            taken.insert(name.clone());
+        }
+    }
 
     // Phase A: creates and transfers.
     for &rel in &order {

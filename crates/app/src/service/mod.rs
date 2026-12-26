@@ -596,6 +596,16 @@ impl Service {
             let Some(name) = node.name else {
                 continue; // undecryptable: not selectable
             };
+            // Same unsyncable-name rules as scan_remote: a name that
+            // cannot map to one rel path component is not selectable.
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('/')
+                || name.contains('\\')
+            {
+                continue;
+            }
             if path.is_empty() && name == rusty_drive_sync::scan::INTERNAL_DIR {
                 continue; // never offer the internal state dir
             }
@@ -670,6 +680,10 @@ impl Service {
             v.sort();
             v
         };
+        // Acknowledge the save: the popup closes on this even when the
+        // canonical set did not change.
+        self.state.exclusion_picker.save_gen =
+            self.state.exclusion_picker.save_gen.wrapping_add(1);
         self.forward_hint(Hint::Sync);
         self.publish_current();
     }

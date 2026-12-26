@@ -484,6 +484,12 @@ pub async fn sync_loop(
     // events under excluded paths never wake the loop.
     let excluded_paths: Arc<std::sync::RwLock<HashSet<RelPath>>> =
         Arc::new(std::sync::RwLock::new(HashSet::new()));
+    // Seed with the persisted set so events under excluded paths are
+    // filtered from the very first watcher event (the loop refreshes it
+    // after every pass).
+    if let Ok(set) = engine.db.exclusions() {
+        *excluded_paths.write().expect("exclusions lock poisoned") = set;
+    }
     // True while the root is missing and the watcher covers its parent;
     // then only an event on the root path itself may wake the loop.
     let parent_watch = Arc::new(AtomicBool::new(false));

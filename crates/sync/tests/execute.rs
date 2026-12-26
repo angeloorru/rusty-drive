@@ -27,7 +27,6 @@ fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
         size: Some(5),
         claimed_size: Some(5),
         modification_time: Some("2026-01-01T00:00:00.000Z".into()),
-        claimed_modification_time: None,
         media_type: None,
         is_shared: false,
         trash_time: None,
@@ -258,7 +257,7 @@ async fn upload_batch_reports_progress() {
             rel: vec!["docs".into()],
         },
     ];
-    let (result, applied) = ex.apply_with_progress(&ops, Some(&tx)).await;
+    let (result, applied, _written) = ex.apply_with_progress(&ops, Some(&tx)).await;
     result.unwrap();
     assert_eq!(applied.len(), 3, "all three ops reported applied");
     let counts: Vec<usize> = rx.try_iter().collect();
@@ -1163,7 +1162,7 @@ async fn failed_batch_reports_only_applied_prefix() {
             rel: vec!["docs".into(), "b.txt".into()],
         },
     ];
-    let (result, applied) = ex.apply_with_progress(&ops, None).await;
+    let (result, applied, _written) = ex.apply_with_progress(&ops, None).await;
     assert!(result.is_err());
     assert_eq!(
         applied,

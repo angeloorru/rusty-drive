@@ -131,6 +131,11 @@ pub struct ExclusionPickerUi {
     pub path: String,
     pub items: Vec<ExclusionItemUi>,
     pub error: Option<String>,
+    /// Bumped on every successful save. The popup closes on this change
+    /// even when the exclusion set itself is unchanged (saving the same
+    /// canonical set is still a successful save).
+    #[serde(rename = "saveGen", default)]
+    pub save_gen: u64,
 }
 
 /// Tray status for the current UI state. `None` means "leave the tray as
