@@ -66,6 +66,9 @@
     <screenshot>
       <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/cli-view.png</image>
     </screenshot>
+    <screenshot>
+      <image type="source">https://raw.githubusercontent.com/angeloorru/rusty-drive/main/resources/screenshots/exclusion.png</image>
+    </screenshot>
   </screenshots>
 
   <releases>

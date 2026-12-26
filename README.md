@@ -19,6 +19,8 @@ sync engine, the tray indicator, and the GUI.
 
 ![Sign-in view](resources/screenshots/sign-in.png)
 
+![Exclusion view](resources/screenshots/exclusion.png)
+
 ![Main view](resources/screenshots/main.png)
 
 ## Features
