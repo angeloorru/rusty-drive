@@ -598,7 +598,7 @@ Item {
             border.width: avatar.activeFocus ? 2 : 1
             border.color: avatar.activeFocus
                 ? theme.accent
-                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+                : theme.controlBorder
             clip: true
             // Keyboard and screen readers can reach the account popup
             // like any other button.
