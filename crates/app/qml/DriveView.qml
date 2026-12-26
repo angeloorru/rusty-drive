@@ -281,17 +281,103 @@ Item {
                     }
                     RemoteOption {
                         width: parent.width
-                        // The trigger for the picker; its dot reflects
-                        // that selective sync is active.
-                        selected: root.sync.excluded
-                                  && root.sync.excluded.length > 0
+                        // The picker trigger while nothing is excluded
+                        // yet: a radio fits the "what should sync" choice.
+                        visible: !(root.sync.excluded
+                                   && root.sync.excluded.length > 0)
                         title: qsTr("Selective sync")
-                        subtitle: root.sync.excluded
-                                  && root.sync.excluded.length > 0
-                            ? qsTr("%1 folder(s) or file(s) excluded")
-                              .arg(root.sync.excluded.length)
-                            : qsTr("Choose folders and files to exclude")
+                        subtitle: qsTr("Choose folders and files to exclude")
                         onClicked: root.selectiveSyncRequested()
+                    }
+                    // Once exclusions exist the choice is made: the radio
+                    // (a state indicator, not a way back into the picker)
+                    // is replaced by a plain manage row with an explicit
+                    // button.
+                    Rectangle {
+                        id: selectiveManage
+                        visible: root.sync.excluded
+                                 && root.sync.excluded.length > 0
+                        width: parent.width
+                        height: manageRow.implicitHeight + 24
+                        radius: 8
+                        color: selectiveManage.hovered
+                            ? theme.hoverBg : theme.accentBg
+                        border.width: 1
+                        border.color: theme.accent
+                        property bool hovered: manageMouse.containsMouse
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Manage selective sync")
+                        Keys.onSpacePressed: {
+                            root.selectiveSyncRequested()
+                            event.accepted = true
+                        }
+                        Keys.onEnterPressed: {
+                            root.selectiveSyncRequested()
+                            event.accepted = true
+                        }
+                        Keys.onReturnPressed: {
+                            root.selectiveSyncRequested()
+                            event.accepted = true
+                        }
+                        MouseArea {
+                            id: manageMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectiveSyncRequested()
+                        }
+                        Row {
+                            id: manageRow
+                            x: 12
+                            width: parent.width - 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 12
+                            Rectangle {
+                                width: 18
+                                height: 18
+                                radius: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: theme.accent
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✓"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: (0.299 * theme.accent.r
+                                            + 0.587 * theme.accent.g
+                                            + 0.114 * theme.accent.b) > 0.6
+                                        ? "#000000" : "#ffffff"
+                                }
+                            }
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 18 - 2 * parent.spacing
+                                       - manageButton.width
+                                spacing: 2
+                                SelectableText {
+                                    theme: root.theme
+                                    text: qsTr("Selective sync")
+                                    font.bold: true
+                                    color: theme.text
+                                    width: parent.width
+                                }
+                                SelectableText {
+                                    theme: root.theme
+                                    text: qsTr("%1 folder(s) or file(s) excluded")
+                                        .arg(root.sync.excluded.length)
+                                    color: theme.muted
+                                    font.pixelSize: 12
+                                    width: parent.width
+                                }
+                            }
+                            ThemeButton {
+                                id: manageButton
+                                text: qsTr("Manage")
+                                anchors.verticalCenter: parent.verticalCenter
+                                onClicked: root.selectiveSyncRequested()
+                            }
+                        }
                     }
                 }
             }

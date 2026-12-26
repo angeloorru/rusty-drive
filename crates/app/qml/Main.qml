@@ -76,7 +76,8 @@ ApplicationWindow {
             // missing account).
             const driveStates = [
                 { status: "syncing", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", last_result: "Scanning…" },
+                  remote_root: "/my-files", last_result: "Scanning…",
+                  excluded: ["docs", "docs/a.txt"] },
                 { status: "paused", settled: false, local_root: "/home/ao/Drive",
                   remote_root: "/my-files", emptied: true,
                   last_result: "Local folder is empty" },
