@@ -35,6 +35,34 @@ fn is_pdw_tmp_sibling(name: &str) -> bool {
         .is_some_and(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
 }
 
+/// True for editor swap/lock files (Kate's `.name.kate-swp`, vim
+/// `.swp`/`.swo`, LibreOffice's `.~lock.name#`, emacs `.#` locks and
+/// `#...#` autosaves, glib atomic-write streams) and other in-progress
+/// temporaries (partial browser downloads, `.fuse_hidden` and `.nfs`
+/// leftovers). They exist only while a file is being edited or written:
+/// syncing them churns the cloud and wakes a pass on every keystroke.
+/// The real file's save is the event worth syncing.
+///
+/// Deliberately absent: `~` backups (users rename files to `name~` on
+/// purpose and expect the backup to sync, not the cloud copy to be
+/// trashed). Callers apply this to regular files only, never to
+/// directories.
+#[doc(hidden)]
+pub fn is_editor_temp(name: &str) -> bool {
+    name.ends_with(".kate-swp")
+        || name.ends_with(".swp")
+        || name.ends_with(".swo")
+        || name.starts_with(".#")
+        || name.starts_with(".~lock.")
+        || (name.starts_with('#') && name.ends_with('#') && name.len() > 1)
+        || name.starts_with(".goutputstream-")
+        || name.starts_with(".fuse_hidden")
+        || name.starts_with(".nfs")
+        || name.ends_with(".part")
+        || name.ends_with(".crdownload")
+        || name.ends_with(".download")
+}
+
 fn scan_error(path: &Path, e: std::io::Error) -> std::io::Error {
     std::io::Error::new(
         e.kind(),
@@ -44,8 +72,10 @@ fn scan_error(path: &Path, e: std::io::Error) -> std::io::Error {
 
 /// Recursively scan the local root. Symlinks are not followed. Any entry
 /// error aborts the whole scan (a partial map must never be planned as
-/// deletions); the error carries the path that failed.
-pub fn scan_local(root: &Path) -> std::io::Result<LocalScan> {
+/// deletions); the error carries the path that failed. Excluded paths are
+/// never listed or descended into; they land in `skipped` so the planner
+/// treats their baseline rows as locally present and unchanged.
+pub fn scan_local(root: &Path, exclusions: &HashSet<RelPath>) -> std::io::Result<LocalScan> {
     let mut out = HashMap::new();
     let mut skipped = HashSet::new();
     let mut stack: Vec<(PathBuf, RelPath)> = vec![(root.to_path_buf(), Vec::new())];
@@ -67,10 +97,17 @@ pub fn scan_local(root: &Path) -> std::io::Result<LocalScan> {
                 skipped.insert(rel_child);
                 continue;
             }
-            let meta = entry.metadata().map_err(|e| scan_error(&entry.path(), e))?;
             let mut rel_child = rel.clone();
             rel_child.push(name.to_owned());
+            if exclusions.contains(&rel_child) {
+                // Excluded: frozen in place, invisible to the planner.
+                skipped.insert(rel_child);
+                continue;
+            }
+            let meta = entry.metadata().map_err(|e| scan_error(&entry.path(), e))?;
             if meta.is_dir() {
+                // Directories are never editor temps (a folder named
+                // `assets.part` is a real folder).
                 out.insert(
                     rel_child.clone(),
                     LocalStat {
@@ -81,6 +118,10 @@ pub fn scan_local(root: &Path) -> std::io::Result<LocalScan> {
                 );
                 stack.push((entry.path(), rel_child));
             } else if meta.is_file() {
+                if is_editor_temp(name) {
+                    skipped.insert(rel_child);
+                    continue;
+                }
                 out.insert(
                     rel_child,
                     LocalStat {
@@ -121,10 +162,12 @@ pub struct RemoteScan {
 ///
 /// Undecryptable names (no `name`) and unsupported node kinds (albums,
 /// photos, Docs/Sheets) are skipped with a warning, they are never
-/// downloaded and never deleted.
+/// downloaded and never deleted. Excluded paths are never listed (excluded
+/// folders are not descended into) and never appear in the tree.
 pub async fn scan_remote<C: DriveCli + Clone>(
     cli: &C,
     remote_root: &RemotePath,
+    exclusions: &HashSet<RelPath>,
 ) -> crate::Result<RemoteScan> {
     use futures::stream::{FuturesUnordered, StreamExt};
 
@@ -199,6 +242,12 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                     debug!(uid = %node.uid, "skipping unsupported node kind");
                     continue;
                 }
+                if node.is_proton_doc() {
+                    // Cloud-native Docs/Sheets: no downloadable content,
+                    // a download would produce no file and fail the pass.
+                    debug!(uid = %node.uid, "skipping proton doc/sheet");
+                    continue;
+                }
                 let Some(name) = node.name.take() else {
                     warn!(uid = %node.uid, "skipping undecryptable node");
                     continue;
@@ -222,6 +271,17 @@ pub async fn scan_remote<C: DriveCli + Clone>(
                 }
                 let mut rel_child = rel.clone();
                 rel_child.push(name.clone());
+                if is_editor_temp(&name) {
+                    // Symmetric with the local scan: a remote `.part` or
+                    // swap file never downloads, and never needs a local
+                    // counterpart.
+                    debug!(rel = ?rel_child, "skipping editor-temp remote node");
+                    continue;
+                }
+                if exclusions.contains(&rel_child) {
+                    debug!(rel = ?rel_child, "skipping excluded remote node");
+                    continue; // never listed further, never in the tree
+                }
                 let stat = RemoteStat::from_owned_node(node);
                 if stat.is_dir {
                     let child_dir = dir.join(&name)?;

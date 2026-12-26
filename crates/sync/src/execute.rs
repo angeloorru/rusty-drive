@@ -313,13 +313,16 @@ impl<C: DriveCli> Executor<'_, C> {
     /// initial syncs). `progress` receives the number of applied ops so
     /// far. Returns the result plus the ops that were fully applied before
     /// an error (a failed batch itself is not reported as applied), so the
-    /// engine can reconcile the applied prefix.
+    /// engine can reconcile the applied prefix, plus the exact stat of
+    /// every file the executor wrote locally (downloads and conflict
+    /// copies): the engine's baseline gate compares against it.
     pub async fn apply_with_progress(
         &self,
         ops: &[Op],
         progress: Option<&crossbeam_channel::Sender<usize>>,
-    ) -> (crate::Result<()>, Vec<Op>) {
+    ) -> (crate::Result<()>, Vec<Op>, Vec<(RelPath, LocalStat)>) {
         let mut applied: Vec<Op> = Vec::new();
+        let mut written: Vec<(RelPath, LocalStat)> = Vec::new();
         let mut done = 0usize;
         let mut idx = 0usize;
         while idx < ops.len() {
@@ -330,7 +333,11 @@ impl<C: DriveCli> Executor<'_, C> {
                     let (_, parent) = match rel.split_last() {
                         Some(parts) => parts,
                         None => {
-                            return (Err(crate::Error::Other("empty rel path".into())), applied);
+                            return (
+                                Err(crate::Error::Other("empty rel path".into())),
+                                applied,
+                                written,
+                            );
                         }
                     };
                     let mut batch: Vec<RelPath> = vec![rel.clone()];
@@ -345,7 +352,10 @@ impl<C: DriveCli> Executor<'_, C> {
                         }
                         break;
                     }
-                    self.apply_upload_batch(&batch).await
+                    match self.apply_upload_batch(&batch).await {
+                        Ok(()) => Ok(Vec::new()),
+                        Err(e) => Err(e),
+                    }
                 }
                 Op::DownloadFile {
                     rel,
@@ -354,7 +364,11 @@ impl<C: DriveCli> Executor<'_, C> {
                     let (_, parent) = match rel.split_last() {
                         Some(parts) => parts,
                         None => {
-                            return (Err(crate::Error::Other("empty rel path".into())), applied);
+                            return (
+                                Err(crate::Error::Other("empty rel path".into())),
+                                applied,
+                                written,
+                            );
                         }
                     };
                     let mut batch: Vec<(RelPath, Option<LocalStat>)> =
@@ -392,24 +406,53 @@ impl<C: DriveCli> Executor<'_, C> {
                         }
                         break;
                     }
-                    self.apply_trash_batch(&batch).await
+                    match self.apply_trash_batch(&batch).await {
+                        Ok(()) => Ok(Vec::new()),
+                        Err(e) => Err(e),
+                    }
                 }
                 _ => {
                     let result = self.apply_one(op).await;
                     idx += 1;
-                    result
+                    match result {
+                        Ok(()) => {
+                            // Conflict copies are written by apply_one;
+                            // capture their exact stat for the baseline
+                            // gate like the download batch does.
+                            if let Op::DownloadAs { to, .. } = op {
+                                let target = self.local_path(to);
+                                match std::fs::metadata(&target) {
+                                    Ok(meta) => Ok(vec![(
+                                        to.clone(),
+                                        LocalStat {
+                                            is_dir: false,
+                                            size: meta.len(),
+                                            mtime_ms: crate::scan::mtime_ms(&meta),
+                                        },
+                                    )]),
+                                    Err(e) => Err(crate::Error::Io(e)),
+                                }
+                            } else {
+                                Ok(Vec::new())
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
             };
-            if let Err(e) = result {
-                return (Err(e), applied);
-            }
-            applied.extend(ops[start..idx].iter().cloned());
-            done += idx - start;
-            if let Some(tx) = progress {
-                let _ = tx.send(done);
+            match result {
+                Ok(stats) => {
+                    applied.extend(ops[start..idx].iter().cloned());
+                    written.extend(stats);
+                    done += idx - start;
+                    if let Some(tx) = progress {
+                        let _ = tx.send(done);
+                    }
+                }
+                Err(e) => return (Err(e), applied, written),
             }
         }
-        (Ok(()), applied)
+        (Ok(()), applied, written)
     }
 
     async fn apply_upload_batch(&self, rels: &[RelPath]) -> crate::Result<()> {
@@ -443,7 +486,7 @@ impl<C: DriveCli> Executor<'_, C> {
     async fn apply_download_batch(
         &self,
         items: &[(RelPath, Option<LocalStat>)],
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Vec<(RelPath, LocalStat)>> {
         let staging = fresh_staging_dir(self.staging_dir)?;
         let _guard = StagingGuard(staging.clone());
         let remotes: Vec<RemotePath> = items
@@ -469,17 +512,30 @@ impl<C: DriveCli> Executor<'_, C> {
         }
         // Resolve strictly by expected name in this call's private staging
         // dir; verify every local target before moving anything into place.
-        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(items.len());
+        let mut staged: Vec<(RelPath, PathBuf, PathBuf)> = Vec::with_capacity(items.len());
         for (rel, expected_local) in items {
             let file = staged_file(&staging, rel)?;
             let target = self.local_path(rel);
             check_local_state(&target, expected_local)?;
-            staged.push((file, target));
+            staged.push((rel.clone(), file, target));
         }
-        for (file, target) in staged {
+        // Capture the exact stat of each file as written: the baseline
+        // gate compares against it, so a user edit racing the batch never
+        // reads as "synced".
+        let mut written = Vec::with_capacity(staged.len());
+        for (rel, file, target) in staged {
             move_into_place(&file, &target)?;
+            let meta = std::fs::metadata(&target)?;
+            written.push((
+                rel,
+                LocalStat {
+                    is_dir: false,
+                    size: meta.len(),
+                    mtime_ms: crate::scan::mtime_ms(&meta),
+                },
+            ));
         }
-        Ok(())
+        Ok(written)
     }
 
     /// Verify the remote node at `rel` still has `expect_uid` before a

@@ -107,6 +107,7 @@ impl InputBuilder {
             complete_scan: self.complete_scan,
             policy: self.policy,
             skipped: &self.skipped,
+            excluded: &Default::default(),
         })
     }
 }

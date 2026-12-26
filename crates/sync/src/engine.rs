@@ -10,11 +10,11 @@ use tracing::{debug, warn};
 
 use crate::execute::{Executor, cleanup_staging_dir, ensure_remote_dir};
 use crate::model::{BaselineRow, ConflictPolicy, LocalStat, Op, RelPath, RemoteStat};
-use crate::plan::{PlanInput, locally_skipped, plan, stats_agree};
+use crate::plan::{PlanInput, locally_skipped, plan, remote_size, same_remote, stats_agree};
 use crate::scan::{scan_local, scan_remote};
 use crate::state::StateDb;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Nothing to do. `confirm_soon` is true when a potential remote
     /// deletion was just detected (a remote-missing counter bumped): the
@@ -47,6 +47,82 @@ pub enum Outcome {
     /// plan a mass remote deletion; the caller should pause and ask the
     /// user. `Engine::allow_local_emptied_deletions` overrides once.
     LocalEmptied,
+    /// A planned op (move or deletion) covers a folder that contains an
+    /// excluded subtree. Refused: applying it would move or delete the
+    /// excluded content too. The caller should pause and tell the user to
+    /// re-include the excluded paths first.
+    ExclusionAncestor { rel: RelPath },
+}
+
+/// True when `rel` is itself excluded or lies under an excluded path.
+fn excluded_at(rel: &RelPath, exclusions: &HashSet<RelPath>) -> bool {
+    exclusions.contains(rel) || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
+}
+
+/// The un-exclusion survivor rule: drop baseline rows that were excluded
+/// in the previous pass and whose local side is now gone, plus
+/// locally-missing ancestor rows of a previous exclusion (their subtree
+/// re-downloads too; a recursive trash would wipe excluded and hidden
+/// descendants along with it). Dropping is idempotent, so a crashed pass
+/// cannot corrupt the transition.
+fn drop_reincluded_rows(
+    db: &mut StateDb,
+    baseline: &mut HashMap<RelPath, BaselineRow>,
+    previous: &HashSet<RelPath>,
+    local: &HashMap<RelPath, LocalStat>,
+    skipped: &HashSet<RelPath>,
+) -> crate::Result<()> {
+    if previous.is_empty() {
+        return Ok(());
+    }
+    let to_drop: Vec<RelPath> = baseline
+        .keys()
+        .filter(|rel| {
+            excluded_at(rel, previous)
+                || (!local.contains_key(*rel)
+                    && !locally_skipped(rel, skipped)
+                    && previous
+                        .iter()
+                        .any(|e| e.len() > rel.len() && &e[..rel.len()] == rel.as_slice()))
+        })
+        .filter(|rel| !local.contains_key(*rel) && !locally_skipped(rel, skipped))
+        .cloned()
+        .collect();
+    for rel in to_drop {
+        debug!(rel = ?rel, "re-included and locally gone: dropping row, remote survives");
+        baseline.remove(&rel);
+        db.delete_row(&rel)?;
+    }
+    Ok(())
+}
+
+/// The rel path of the first planned op whose scope covers an excluded
+/// subtree, if any. Every op kind is checked on every path it touches:
+/// recursive moves and deletions would drag the excluded content along,
+/// and a folder download into a conflict copy would pull it into sync
+/// under a new name.
+fn op_covering_exclusion(ops: &[Op], exclusions: &HashSet<RelPath>) -> Option<RelPath> {
+    for op in ops {
+        let paths: [&RelPath; 2] = match op {
+            Op::CreateRemoteDir { rel } | Op::CreateLocalDir { rel } => [rel, rel],
+            Op::UploadFile { rel } | Op::DownloadFile { rel, .. } => [rel, rel],
+            Op::DownloadAs { from, to, .. } => [from, to],
+            Op::RenameRemote { from, to, .. } | Op::MoveRemote { from, to, .. } => [from, to],
+            Op::MoveLocal { from, to, .. } => [from, to],
+            Op::TrashRemote { rel, .. }
+            | Op::TrashLocal { rel, .. }
+            | Op::DeleteLocal { rel, .. } => [rel, rel],
+        };
+        for rel in paths {
+            if exclusions
+                .iter()
+                .any(|e| e.len() > rel.len() && &e[..rel.len()] == rel.as_slice())
+            {
+                return Some(rel.clone());
+            }
+        }
+    }
+    None
 }
 
 pub struct Engine<C: DriveCli> {
@@ -110,6 +186,16 @@ impl<C: DriveCli + Clone> Engine<C> {
     pub async fn reconcile_once(&mut self) -> crate::Result<Outcome> {
         // Consume the one-shot override: it only applies to this pass.
         let allow_local_emptied = std::mem::take(&mut self.allow_local_emptied);
+        // Exclusions are read per pass from the pair state (the app writes
+        // them there); a corrupt value fails closed. `previous` is what
+        // the last pass actually ran with, captured BEFORE the applied
+        // write below. Record the snapshot as applied immediately: an
+        // offline or otherwise aborted pass must still remember which
+        // exclusions were active, or a later un-exclusion could not tell
+        // the subtree was ever excluded.
+        let previous = self.db.applied_exclusions()?;
+        let exclusions = self.db.exclusions()?;
+        self.db.set_applied_exclusions(&exclusions)?;
         tracing::debug!("engine: ensure remote root");
         // A deeper remote root probes with `info` calls; an offline failure
         // there means the remote is unreachable, not an error to retry as
@@ -122,7 +208,7 @@ impl<C: DriveCli + Clone> Engine<C> {
             return Err(e);
         }
         tracing::debug!("engine: local scan");
-        let local = match scan_local(&self.local_root) {
+        let local = match scan_local(&self.local_root, &exclusions) {
             Ok(local) => local,
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::NotFound && !self.local_root.exists() {
@@ -132,7 +218,7 @@ impl<C: DriveCli + Clone> Engine<C> {
             }
         };
         tracing::debug!("engine: remote scan ({} local nodes)", local.tree.len());
-        let remote = scan_remote(&self.cli, &self.remote_root).await?;
+        let remote = scan_remote(&self.cli, &self.remote_root, &exclusions).await?;
         if remote.offline {
             // The tree is partial: "cannot tell" what the remote holds, so
             // never plan (an empty partial tree would otherwise read as
@@ -147,13 +233,33 @@ impl<C: DriveCli + Clone> Engine<C> {
         // Load the baseline once per pass; reconciliation and counter
         // updates mutate this in-memory map and write only changes back.
         let mut baseline = self.db.rows()?;
+        // Shield excluded rows: they stay in the db but are invisible to
+        // the planner and the counters, so exclusion never reads as a
+        // deletion and never touches the data on either side.
+        baseline.retain(|rel, _| !excluded_at(rel, &exclusions));
+        // Un-exclusion: rows that were excluded in the previous pass are
+        // visible again. Where the local side is gone (deleted while
+        // excluded), the row is dropped: the remote copy is the survivor
+        // and re-downloads, it must never be trashed. Dropping is
+        // idempotent, so a crashed pass cannot corrupt the transition.
+        drop_reincluded_rows(
+            &mut self.db,
+            &mut baseline,
+            &previous,
+            &local.tree,
+            &local.skipped,
+        )?;
 
-        // Recovery guard: an empty local folder with a non-empty baseline
-        // is never mirrored as a mass remote deletion unless the caller
-        // explicitly confirmed it for this pass.
+        // Recovery guard: the local folder has no visible synced content
+        // left (skipped entries may still exist: excluded subtrees, temp
+        // files) while the baseline still has visible rows and the remote
+        // side has content. Never mirror that as a mass remote deletion
+        // unless the caller explicitly confirmed it for this pass.
         if local.tree.is_empty()
-            && local.skipped.is_empty()
             && !baseline.is_empty()
+            && baseline
+                .keys()
+                .any(|rel| !locally_skipped(rel, &local.skipped))
             && remote.complete
             && !remote.tree.is_empty()
             && !allow_local_emptied
@@ -172,7 +278,29 @@ impl<C: DriveCli + Clone> Engine<C> {
             complete_scan: remote.complete,
             policy: self.policy,
             skipped: &local.skipped,
+            excluded: &exclusions,
         });
+
+        // Exclusions changed while this pass was scanning (the app wrote
+        // them from another thread): the plan above used a stale snapshot.
+        // Abort before applying anything and let the next pass re-plan
+        // with the fresh set.
+        if self.db.exclusions()? != exclusions {
+            debug!("exclusions changed during the pass; re-planning next pass");
+            return Ok(Outcome::Idle {
+                confirm_soon: true,
+                incomplete: false,
+            });
+        }
+
+        // Any op whose scope covers an excluded subtree (moves, recursive
+        // deletions, folder downloads of a dir with excluded children)
+        // would drag the excluded content along. Refuse and let the
+        // caller pause with a message.
+        if let Some(rel) = op_covering_exclusion(&ops, &exclusions) {
+            warn!(rel = ?rel, "planned op covers an excluded subtree; refusing");
+            return Ok(Outcome::ExclusionAncestor { rel });
+        }
 
         if ops.is_empty() {
             let mut confirm_soon = false;
@@ -195,7 +323,11 @@ impl<C: DriveCli + Clone> Engine<C> {
         }
 
         debug!(ops = ops.len(), "reconcile");
-        let (apply_result, applied) = {
+        let (apply_result, applied, written): (
+            crate::Result<()>,
+            Vec<Op>,
+            HashMap<RelPath, LocalStat>,
+        ) = {
             let executor = Executor {
                 cli: &self.cli,
                 local_root: &self.local_root,
@@ -203,23 +335,25 @@ impl<C: DriveCli + Clone> Engine<C> {
                 staging_dir: &self.staging_dir,
                 quarantine_dir: &self.quarantine_dir,
             };
-            executor
+            let (result, applied, written) = executor
                 .apply_with_progress(&ops, self.progress.as_ref())
-                .await
+                .await;
+            (result, applied, written.into_iter().collect())
         };
         if let Err(e) = apply_result {
             // Reconcile the fully applied prefix before propagating the
             // error, so the next pass does not misclassify completed ops
             // as conflicts.
             if !applied.is_empty() {
-                self.reconcile_applied_prefix(&applied, &mut baseline).await;
+                self.reconcile_applied_prefix(&applied, &written, &remote.tree, &mut baseline)
+                    .await;
             }
             return Err(e);
         }
 
         // Re-scan and baseline only what actually verified.
-        let local_after = scan_local(&self.local_root)?;
-        let remote_after = scan_remote(&self.cli, &self.remote_root).await?;
+        let local_after = scan_local(&self.local_root, &exclusions)?;
+        let remote_after = scan_remote(&self.cli, &self.remote_root, &exclusions).await?;
         let local_writes = has_local_writes(&ops);
         if remote_after.offline || !remote_after.complete {
             // Post-op verification could not be done: leave the baseline
@@ -235,8 +369,13 @@ impl<C: DriveCli + Clone> Engine<C> {
             &mut self.db,
             &mut baseline,
             &ops,
-            &local_after.tree,
-            &remote_after.tree,
+            &ReconcileInput {
+                pre_local: &local.tree,
+                pre_remote: &remote.tree,
+                written: &written,
+                local: &local_after.tree,
+                remote: &remote_after.tree,
+            },
         )?;
         self.update_missing_counters(
             &mut baseline,
@@ -254,6 +393,7 @@ impl<C: DriveCli + Clone> Engine<C> {
                 complete_scan: remote_after.complete,
                 policy: self.policy,
                 skipped: &local_after.skipped,
+                excluded: &exclusions,
             })
             .is_empty();
 
@@ -270,16 +410,22 @@ impl<C: DriveCli + Clone> Engine<C> {
     async fn reconcile_applied_prefix(
         &mut self,
         applied: &[Op],
+        written: &HashMap<RelPath, LocalStat>,
+        pre_remote: &HashMap<RelPath, RemoteStat>,
         baseline: &mut HashMap<RelPath, BaselineRow>,
     ) {
-        let local_after = match scan_local(&self.local_root) {
+        let Ok(exclusions) = self.db.exclusions() else {
+            warn!("post-failure exclusions unreadable; applied ops stay unbaselined");
+            return;
+        };
+        let local_after = match scan_local(&self.local_root, &exclusions) {
             Ok(local) => local,
             Err(e) => {
                 warn!(error = %e, "post-failure local scan failed; applied ops stay unbaselined");
                 return;
             }
         };
-        let remote_after = match scan_remote(&self.cli, &self.remote_root).await {
+        let remote_after = match scan_remote(&self.cli, &self.remote_root, &exclusions).await {
             Ok(remote) => remote,
             Err(e) => {
                 warn!(error = %e, "post-failure remote scan failed; applied ops stay unbaselined");
@@ -290,12 +436,21 @@ impl<C: DriveCli + Clone> Engine<C> {
             warn!("post-failure remote scan incomplete; applied ops stay unbaselined");
             return;
         }
+        // The pre-op local state is unknown here (the prefix's ops were
+        // planned from a scan that is gone); upload rows that the prefix
+        // contains stay unbaselined and are re-planned safely.
+        let no_pre_local: HashMap<RelPath, LocalStat> = HashMap::new();
         if let Err(e) = reconcile_baseline(
             &mut self.db,
             baseline,
             applied,
-            &local_after.tree,
-            &remote_after.tree,
+            &ReconcileInput {
+                pre_local: &no_pre_local,
+                pre_remote,
+                written,
+                local: &local_after.tree,
+                remote: &remote_after.tree,
+            },
         ) {
             warn!(error = %e, "failed to reconcile applied op prefix");
         }
@@ -351,6 +506,16 @@ impl<C: DriveCli + Clone> Engine<C> {
                 let Some(row) = rows.get_mut(rel) else {
                     continue;
                 };
+                // Editor-temp rows are frozen: the scans never see such
+                // files anymore (local and remote), so a missing remote
+                // side must not bump the counter (that would keep the
+                // pair in a 2 s confirm-forever loop).
+                if rel
+                    .last()
+                    .is_some_and(|name| crate::scan::is_editor_temp(name))
+                {
+                    continue;
+                }
                 if remote.contains_key(rel) {
                     if row.remote_missing != 0 {
                         db.reset_remote_missing(rel)?;
@@ -396,12 +561,32 @@ fn has_local_writes(ops: &[Op]) -> bool {
 /// rows are dropped. Anything that did not verify stays untouched and is
 /// re-planned next pass. Also baselines identical no-row pairs that were
 /// present on both sides (initial-sync pairs).
+///
+/// The four scans (plus the executor's written-file stats) that
+/// [`reconcile_baseline`] verifies transfers against.
+struct ReconcileInput<'a> {
+    /// The scans the batch was planned from.
+    pre_local: &'a HashMap<RelPath, LocalStat>,
+    pre_remote: &'a HashMap<RelPath, RemoteStat>,
+    /// The exact stat of each file the executor wrote (or read, for
+    /// uploads) while applying.
+    written: &'a HashMap<RelPath, LocalStat>,
+    /// The post-op scans.
+    local: &'a HashMap<RelPath, LocalStat>,
+    remote: &'a HashMap<RelPath, RemoteStat>,
+}
+
+/// Baseline reconciliation after an applied batch. Transfers baseline
+/// only when the post-op local file still matches what the transfer
+/// touched: a user edit racing the batch must never be frozen as
+/// synchronized. (The failed-batch prefix path passes an empty
+/// `pre_local`, so plain upload rows there stay unbaselined and are
+/// re-planned safely.)
 fn reconcile_baseline(
     db: &mut StateDb,
     rows: &mut HashMap<RelPath, BaselineRow>,
     ops: &[Op],
-    local: &HashMap<RelPath, LocalStat>,
-    remote: &HashMap<RelPath, RemoteStat>,
+    input: &ReconcileInput,
 ) -> crate::Result<()> {
     // One transaction: ops apply to the in-memory map and only the final
     // diff is written back (a failure midway rolls back every write).
@@ -410,11 +595,8 @@ fn reconcile_baseline(
         let mut removed: HashSet<RelPath> = HashSet::new();
         for op in ops {
             match op {
-                Op::CreateRemoteDir { rel }
-                | Op::CreateLocalDir { rel }
-                | Op::UploadFile { rel }
-                | Op::DownloadFile { rel, .. } => {
-                    if let (Some(l), Some(r)) = (local.get(rel), remote.get(rel)) {
+                Op::CreateRemoteDir { rel } | Op::CreateLocalDir { rel } => {
+                    if let (Some(l), Some(r)) = (input.local.get(rel), input.remote.get(rel)) {
                         if stats_agree(l, r) {
                             rows.insert(
                                 rel.clone(),
@@ -437,10 +619,108 @@ fn reconcile_baseline(
                         debug!(rel = ?rel, op = %op, "op did not verify; will re-plan");
                     }
                 }
+                // Uploads: the two sides hold identical content after a
+                // verified upload, so the row baselines when the remote
+                // reports the same plaintext size the local file has AND
+                // the local file is still exactly what the upload read
+                // (a save racing the batch must not be frozen as synced).
+                // Timestamps cannot verify against the remote: the
+                // server-side stamp is the upload moment, and the claimed
+                // source mtime is set at node creation and preserved
+                // across revisions, so neither ever equals the local
+                // mtime on a later upload.
+                Op::UploadFile { rel } => {
+                    let Some(l) = input.local.get(rel) else {
+                        debug!(rel = ?rel, op = %op, "upload did not verify; will re-plan");
+                        continue;
+                    };
+                    let Some(r) = input.remote.get(rel) else {
+                        debug!(rel = ?rel, op = %op, "upload did not verify; will re-plan");
+                        continue;
+                    };
+                    // The stat the upload read: the pre-op scan stat, or
+                    // the executor-written stat for conflict copies.
+                    let read_stat = input.written.get(rel).or_else(|| input.pre_local.get(rel));
+                    if Some(l) != read_stat {
+                        debug!(
+                            rel = ?rel,
+                            op = %op,
+                            "local file changed while the upload ran; will re-plan"
+                        );
+                        continue;
+                    }
+                    if crate::model::RemoteStat::upload_agrees(l, r) {
+                        rows.insert(
+                            rel.clone(),
+                            BaselineRow {
+                                rel: rel.clone(),
+                                local: l.clone(),
+                                remote: r.clone(),
+                                remote_missing: 0,
+                            },
+                        );
+                        dirty.insert(rel.clone());
+                    } else {
+                        debug!(
+                            rel = ?rel,
+                            op = %op,
+                            "uploaded size does not match the local file; will re-plan"
+                        );
+                    }
+                }
+                Op::DownloadFile { rel, .. } => {
+                    // Downloads: the local file holds exactly the remote
+                    // content when the remote fingerprint did not change
+                    // between the pre-download and post-download scans.
+                    // Never compare the local mtime against the remote
+                    // stamp: the CLI writes the file with its own notion
+                    // of the mtime (write time, source time, or stamp),
+                    // and a mismatch there reads as a phantom both-changed
+                    // next pass, spawning endless conflict copies.
+                    let Some(l) = input.local.get(rel) else {
+                        debug!(rel = ?rel, op = %op, "download did not verify; will re-plan");
+                        continue;
+                    };
+                    let Some(r) = input.remote.get(rel) else {
+                        debug!(rel = ?rel, op = %op, "download did not verify; will re-plan");
+                        continue;
+                    };
+                    // The local file must still be exactly what the
+                    // executor wrote (an edit racing the batch must not
+                    // be frozen as synced), and the plaintext size must
+                    // match the remote (a corrupted or truncated download
+                    // must never be frozen either).
+                    let unchanged = input
+                        .pre_remote
+                        .get(rel)
+                        .is_some_and(|pre| same_remote(pre, r))
+                        && input.written.get(rel) == Some(l)
+                        && l.size == remote_size(r);
+                    if unchanged {
+                        rows.insert(
+                            rel.clone(),
+                            BaselineRow {
+                                rel: rel.clone(),
+                                local: l.clone(),
+                                remote: r.clone(),
+                                remote_missing: 0,
+                            },
+                        );
+                        dirty.insert(rel.clone());
+                    } else {
+                        debug!(
+                            rel = ?rel,
+                            op = %op,
+                            "remote changed during the download; will re-plan"
+                        );
+                    }
+                }
                 Op::DownloadAs { to, .. } => {
-                    // Both sides hold the copy after the follow-up upload.
-                    if let (Some(l), Some(r)) = (local.get(to), remote.get(to)) {
-                        if stats_agree(l, r) {
+                    // Both sides hold the copy after the follow-up upload;
+                    // the follow-up UploadFile op baselines the row via
+                    // the upload gate.
+                    if let (Some(l), Some(r)) = (input.local.get(to), input.remote.get(to)) {
+                        if input.written.get(to) == Some(l) && stats_agree(l, r) {
                             rows.insert(
                                 to.clone(),
                                 BaselineRow {
@@ -496,11 +776,11 @@ fn reconcile_baseline(
         // Baseline-only pairs: identical no-row pairs present on both
         // sides become baseline rows in the same transaction.
         let mut new_rows: Vec<BaselineRow> = Vec::new();
-        for (rel, l) in local {
+        for (rel, l) in input.local {
             if rows.contains_key(rel) {
                 continue;
             }
-            if let Some(r) = remote.get(rel) {
+            if let Some(r) = input.remote.get(rel) {
                 if stats_agree(l, r) {
                     new_rows.push(BaselineRow {
                         rel: rel.clone(),

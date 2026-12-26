@@ -8,7 +8,9 @@ use notify::event::{
     RenameMode,
 };
 use notify::{Event, EventKind};
-use rusty_drive::watch::{Debouncer, Wake, is_relevant_event, is_root_recreation_event};
+use rusty_drive::watch::{
+    Debouncer, Wake, event_fully_excluded, is_relevant_event, is_root_recreation_event,
+};
 
 #[test]
 fn relevant_events_accepted() {
@@ -22,7 +24,6 @@ fn relevant_events_accepted() {
         EventKind::Modify(ModifyKind::Name(RenameMode::To)),
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
         EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
-        EventKind::Access(AccessKind::Close(AccessMode::Write)),
     ];
     for kind in accepted {
         assert!(is_relevant_event(&Event::new(kind)), "must accept {kind:?}");
@@ -39,6 +40,9 @@ fn read_access_events_rejected() {
         EventKind::Access(AccessKind::Open(AccessMode::Execute)),
         EventKind::Access(AccessKind::Read),
         EventKind::Access(AccessKind::Close(AccessMode::Read)),
+        // Opening a document with write access and closing it without a
+        // change (LibreOffice) must not wake a pass.
+        EventKind::Access(AccessKind::Close(AccessMode::Write)),
         EventKind::Access(AccessKind::Any),
         EventKind::Any,
         EventKind::Other,
@@ -140,4 +144,97 @@ fn disconnected_channel_reports_closed() {
         Wake::Closed,
         "closed wins even with a pending event"
     );
+}
+
+#[test]
+fn editor_temp_events_rejected_but_real_saves_accepted() {
+    use std::path::PathBuf;
+    // A pure swap-file event (every keystroke while editing) must not
+    // wake a pass.
+    for name in [
+        ".a.txt.kate-swp",
+        ".a.txt.swp",
+        ".#a.txt",
+        "#a.txt#",
+        ".goutputstream-XXXXXX",
+        ".~lock.a.odt#",
+        "video.mp4.part",
+        "big.zip.crdownload",
+        ".fuse_hidden001",
+    ] {
+        let mut ev = Event::new(EventKind::Create(CreateKind::File));
+        ev.paths.push(PathBuf::from("/root/docs").join(name));
+        assert!(
+            !is_relevant_event(&ev),
+            "editor temp must not wake a pass: {name}"
+        );
+    }
+    // Deliberate `~` backups are real files: they sync like anything else.
+    let mut ev = Event::new(EventKind::Create(CreateKind::File));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt~"));
+    assert!(is_relevant_event(&ev), "tilde backups must sync");
+
+    // The real file's save (a data write) is relevant.
+    let mut ev = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt"));
+    assert!(is_relevant_event(&ev), "the actual save must wake a pass");
+
+    // An atomic save that renames the temp over the real file touches
+    // both paths: the real path makes the event relevant.
+    let mut ev = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)));
+    ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt"));
+    assert!(
+        is_relevant_event(&ev),
+        "a rename over the real file must wake a pass"
+    );
+
+    // A rescan flag stays relevant even for a temp-only path list.
+    let mut ev = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+    ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
+    assert!(is_relevant_event(&ev));
+}
+
+#[test]
+fn events_under_excluded_paths_are_fully_excluded() {
+    use std::collections::HashSet;
+    let root = std::path::Path::new("/root/docs");
+    let exclusions: HashSet<Vec<String>> = [vec!["frozen".to_string()]].into_iter().collect();
+    let ev = |paths: &[&str]| {
+        let mut e = Event::new(EventKind::Remove(RemoveKind::File));
+        e.paths = paths.iter().map(|p| root.join(p)).collect();
+        e
+    };
+    // Deleting or editing anything under the excluded folder is noise.
+    assert!(event_fully_excluded(
+        &ev(&["frozen/a.txt"]),
+        root,
+        &exclusions
+    ));
+    assert!(event_fully_excluded(
+        &ev(&["frozen/sub", "frozen/sub/b.txt"]),
+        root,
+        &exclusions
+    ));
+    // The excluded path itself is noise too (the engine prunes it); its
+    // siblings and paths outside the root still wake the loop.
+    assert!(event_fully_excluded(&ev(&["frozen"]), root, &exclusions));
+    assert!(!event_fully_excluded(&ev(&["real.txt"]), root, &exclusions));
+    assert!(!event_fully_excluded(
+        &ev(&["frozen/a.txt", "real.txt"]),
+        root,
+        &exclusions
+    ));
+    let outside = Event {
+        kind: EventKind::Remove(RemoveKind::File),
+        paths: vec![std::path::PathBuf::from("/elsewhere/a.txt")],
+        attrs: Default::default(),
+    };
+    assert!(!event_fully_excluded(&outside, root, &exclusions));
+    // An empty exclusion set never filters.
+    assert!(!event_fully_excluded(
+        &ev(&["frozen/a.txt"]),
+        root,
+        &HashSet::new()
+    ));
 }

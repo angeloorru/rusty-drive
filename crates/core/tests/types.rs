@@ -92,3 +92,25 @@ fn every_strategy_variant_renders_its_arg() {
         assert_eq!(v.as_arg(), arg);
     }
 }
+
+#[test]
+fn proton_doc_detection_uses_media_type() {
+    let node = |media: Option<&str>| rusty_drive_core::RemoteNode {
+        uid: "u".into(),
+        parent_uid: None,
+        name: Some("x".into()),
+        node_type: rusty_drive_core::NodeType::File,
+        size: None,
+        claimed_size: None,
+        modification_time: None,
+        media_type: media.map(|m| m.to_owned()),
+        is_shared: false,
+        trash_time: None,
+    };
+    assert!(node(Some("application/vnd.proton.doc")).is_proton_doc());
+    assert!(node(Some("application/vnd.proton.sheet")).is_proton_doc());
+    assert!(node(Some("application/vnd.proton.slide")).is_proton_doc());
+    assert!(!node(Some("application/pdf")).is_proton_doc());
+    assert!(!node(Some("text/plain")).is_proton_doc());
+    assert!(!node(None).is_proton_doc());
+}

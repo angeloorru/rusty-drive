@@ -1,5 +1,6 @@
 //! Sync worker: reconciliation loop, polling cadence, and status updates.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use rusty_drive_sync::engine::{Engine, Outcome};
-use rusty_drive_sync::model::ConflictPolicy;
+use rusty_drive_sync::model::{ConflictPolicy, RelPath};
 use rusty_drive_sync::state::StateDb;
 
 use super::Internal;
@@ -241,6 +242,20 @@ pub fn pass_outcome(
             )
             .with_emptied(true),
         ),
+        // A move or deletion of a folder containing an excluded subtree
+        // was refused: applying it would move or delete the excluded
+        // content too. Pause and tell the user what to re-include.
+        Ok(Outcome::ExclusionAncestor { rel }) => (
+            Some(ACTIVE_INTERVAL),
+            SyncUpdate::new(
+                SyncStatus::Paused,
+                format!(
+                    "\"{}\" contains excluded folders or files: re-include them first",
+                    rel.join("/")
+                ),
+                false,
+            ),
+        ),
         Err(e) if e.is_offline() => {
             info!(error = %e, "sync: offline");
             (
@@ -465,9 +480,20 @@ pub async fn sync_loop(
     // its receiver.
     let watch_path = local_root.clone();
     let watch_hints = watch_hint_tx;
+    // Exclusion set shared with the pass loop: updated after every pass;
+    // events under excluded paths never wake the loop.
+    let excluded_paths: Arc<std::sync::RwLock<HashSet<RelPath>>> =
+        Arc::new(std::sync::RwLock::new(HashSet::new()));
+    // Seed with the persisted set so events under excluded paths are
+    // filtered from the very first watcher event (the loop refreshes it
+    // after every pass).
+    if let Ok(set) = engine.db.exclusions() {
+        *excluded_paths.write().expect("exclusions lock poisoned") = set;
+    }
     // True while the root is missing and the watcher covers its parent;
     // then only an event on the root path itself may wake the loop.
     let parent_watch = Arc::new(AtomicBool::new(false));
+    let watcher_exclusions = excluded_paths.clone();
     let _watcher = std::thread::spawn(move || {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<()>();
         let watch_root = watch_path.clone();
@@ -477,6 +503,13 @@ pub async fn sync_loop(
                 if let Ok(event) = res {
                     if !crate::watch::is_relevant_event(&event) {
                         return;
+                    }
+                    if crate::watch::event_fully_excluded(
+                        &event,
+                        &watch_root,
+                        &watcher_exclusions.read().expect("exclusions lock poisoned"),
+                    ) {
+                        return; // noise under an excluded subtree
                     }
                     // A missing root makes the watcher cover its parent,
                     // and every sibling write there (a theme switch
@@ -595,6 +628,11 @@ pub async fn sync_loop(
             })
         );
         let applied = matches!(&result, Ok(Outcome::Applied { .. }));
+        // Keep the watcher's exclusion filter fresh: it lags at most one
+        // pass behind the engine.
+        if let Ok(exclusions) = engine.db.exclusions() {
+            *excluded_paths.write().expect("exclusions lock poisoned") = exclusions;
+        }
         let (delay, update) = pass_outcome(result, idle_delay);
         if clean_idle {
             idle_delay = next_idle_interval(idle_delay);

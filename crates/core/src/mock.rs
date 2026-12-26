@@ -145,6 +145,14 @@ impl InMemoryCli {
         lock_or_recover(&self.cfg).latency = latency;
     }
 
+    /// Set the synthetic modification-time clock (epoch ms). Uploads stamp
+    /// nodes with this advancing clock, like the real CLI stamps the
+    /// upload time. A plausible value makes the engine's fingerprint
+    /// comparisons verifiable instead of failing open.
+    pub async fn set_clock_ms(&self, ms: u64) {
+        lock_or_recover(&self.cfg).clock_ms = ms;
+    }
+
     /// Seed a node into the tree (children link via `parent_uid`; `None`
     /// links to the root).
     pub async fn seed(&self, node: RemoteNode, content: Vec<u8>) {
@@ -378,6 +386,7 @@ impl InMemoryCli {
                     fs.content.insert(uid.clone(), bytes);
                     if let Some(node) = fs.nodes.get_mut(&uid) {
                         node.size = Some(size);
+                        node.claimed_size = Some(size);
                         node.modification_time = Some(self.next_mtime().0);
                     }
                     counters.0 += 1;

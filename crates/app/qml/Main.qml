@@ -76,12 +76,14 @@ ApplicationWindow {
             // missing account).
             const driveStates = [
                 { status: "syncing", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", last_result: "Scanning…" },
+                  remote_root: "/my-files", last_result: "Scanning…",
+                  excluded: ["docs", "docs/a.txt"] },
                 { status: "paused", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", emptied: true,
+                  remote_root: "/my-files", emptied: true, excluded: [],
                   last_result: "Local folder is empty" },
                 { status: "offline", settled: false, local_root: "/home/ao/Drive",
-                  remote_root: "/my-files", last_result: "Offline" }
+                  remote_root: "/my-files", excluded: [],
+                  last_result: "Offline" }
             ]
             window.appState = window.smokeAccountState
             const accountObj = driveComp.createObject(window, {})
@@ -128,6 +130,18 @@ ApplicationWindow {
             window.appState = window.smokeAccountState
             profilePopup.open()
             profilePopup.close()
+            selectiveSyncPopup.open()
+            // The picker rows must actually render with their model
+            // values bound (a component extraction once broke this and
+            // the failure only showed up here): the smoke state carries
+            // two listing items (docs + a.txt), so the first row must
+            // read "docs" in both probes.
+            if (selectiveSyncPopup.debugRowCount < 3
+                    || selectiveSyncPopup.debugFirstName !== "docs"
+                    || selectiveSyncPopup.debugFirstRel !== "docs") {
+                window.smokeAllOk = false
+            }
+            selectiveSyncPopup.close()
             window.appState = {}
             console.log(window.smokeAllOk ? "views smoke OK" : "views smoke FAILED")
             Qt.exit(window.smokeAllOk ? 0 : 1)
@@ -163,7 +177,14 @@ ApplicationWindow {
         // A real tiny PNG written by main.rs in smoke mode, so the
         // avatar exercises the Image/Canvas path, not just the
         // silhouette fallback.
-        profile_image_url: "file:///tmp/rd-smoke-avatar.png"
+        profile_image_url: "file:///tmp/rd-smoke-avatar.png",
+        exclusion_picker: {
+            open: true, gen: 1, busy: false, path: "",
+            items: [
+                { name: "docs", rel: "docs", is_dir: true },
+                { name: "a.txt", rel: "a.txt", is_dir: false }
+            ]
+        }
     })
     // Parsed state shared with the child views, parsed once per update.
     property var appState: ({})
@@ -204,9 +225,11 @@ ApplicationWindow {
     onCurrentScreenChanged: {
         // The profile popup belongs to the drive screen: signing out
         // (or any other screen switch) must not leave it floating over
-        // the next screen.
+        // the next screen. Same for the selective sync picker.
         if (window.currentScreen !== "drive" && profilePopup.opened)
             profilePopup.close()
+        if (window.currentScreen !== "drive" && selectiveSyncPopup.opened)
+            selectiveSyncPopup.close()
         setSourceByScreen()
     }
 
@@ -342,6 +365,7 @@ ApplicationWindow {
             appState: window.appState
             theme: window.theme
             onAccountRequested: profilePopup.open()
+            onSelectiveSyncRequested: selectiveSyncPopup.open()
         }
     }
 
@@ -374,6 +398,17 @@ ApplicationWindow {
         onRemoveProfileImageRequested: controller.removeProfileImage()
         onAutostartToggled: (value) => controller.setAutostart(value)
         onSignOutRequested: controller.signOut()
+    }
+
+    // Selective sync picker, opened by the radio option in the drive
+    // view's pair forms. Window scope for the same Qt 6.10 reason as
+    // ProfilePopup; it drives the controller itself.
+    SelectiveSyncPopup {
+        id: selectiveSyncPopup
+        theme: window.theme
+        controller: controller
+        appState: window.appState
+        driveScreenActive: window.currentScreen === "drive"
     }
 
 }

@@ -82,3 +82,60 @@ fn remote_stat_from_node_branches() {
     assert!(RemoteStat::from_node(&dir).is_dir);
     assert!(RemoteStat::from_owned_node(dir).is_dir);
 }
+
+#[test]
+fn upload_agrees_with_plaintext_size() {
+    // The CLI's server stamp is the upload moment and the claimed source
+    // mtime is preserved across revisions, so neither ever equals the
+    // local mtime on a re-upload. The plaintext size is what the CLI
+    // does update per revision.
+    let mut node = rusty_drive_core::RemoteNode {
+        uid: "u1".into(),
+        parent_uid: Some("root".into()),
+        name: Some("a.txt".into()),
+        node_type: rusty_drive_core::NodeType::File,
+        size: None,
+        claimed_size: Some(5),
+        modification_time: Some("2026-12-20T23:08:11.000Z".into()),
+        media_type: None,
+        is_shared: false,
+        trash_time: None,
+    };
+    let local = LocalStat {
+        is_dir: false,
+        size: 5,
+        mtime_ms: 1_797_804_139_000,
+    };
+    assert!(
+        RemoteStat::upload_agrees(&local, &RemoteStat::from_node(&node)),
+        "matching plaintext size verifies regardless of timestamps"
+    );
+
+    // A foreign edit with a different size must not be frozen.
+    let other = LocalStat {
+        is_dir: false,
+        size: 9,
+        mtime_ms: 1_797_804_139_000,
+    };
+    assert!(!RemoteStat::upload_agrees(
+        &other,
+        &RemoteStat::from_node(&node)
+    ));
+
+    // Without a claimed size the remote side reads as 0 bytes: only an
+    // empty local file verifies.
+    node.claimed_size = None;
+    let empty = LocalStat {
+        is_dir: false,
+        size: 0,
+        mtime_ms: 0,
+    };
+    assert!(RemoteStat::upload_agrees(
+        &empty,
+        &RemoteStat::from_node(&node)
+    ));
+    assert!(!RemoteStat::upload_agrees(
+        &local,
+        &RemoteStat::from_node(&node)
+    ));
+}

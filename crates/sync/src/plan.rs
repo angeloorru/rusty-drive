@@ -40,6 +40,10 @@ pub struct PlanInput<'a> {
     /// these paths is locally present and unchanged: never plan deletions
     /// (or anything else) for it.
     pub skipped: &'a HashSet<RelPath>,
+    /// Excluded rel paths (frozen on both sides). Scans prune them, so
+    /// they never appear in the trees; the planner uses this only to keep
+    /// conflict-copy names away from excluded siblings.
+    pub excluded: &'a HashSet<RelPath>,
 }
 
 #[doc(hidden)]
@@ -78,7 +82,8 @@ fn same_local(a: &LocalStat, b: &LocalStat) -> bool {
     a.size == b.size && a.mtime_ms == b.mtime_ms
 }
 
-fn same_remote(a: &RemoteStat, b: &RemoteStat) -> bool {
+#[doc(hidden)]
+pub fn same_remote(a: &RemoteStat, b: &RemoteStat) -> bool {
     a.uid == b.uid && a.is_dir == b.is_dir && a.fingerprint == b.fingerprint
 }
 
@@ -129,7 +134,8 @@ pub fn classify(
 }
 
 /// Plaintext size encoded in a remote fingerprint ("<size>:<mtime>").
-fn remote_size(r: &RemoteStat) -> u64 {
+#[doc(hidden)]
+pub fn remote_size(r: &RemoteStat) -> u64 {
     r.fingerprint
         .split(':')
         .next()
@@ -142,7 +148,8 @@ fn remote_size(r: &RemoteStat) -> u64 {
 /// missing metadata), not real modification times; treating them as
 /// unparseable makes mtime comparisons fail open instead of reporting a
 /// spurious change.
-const MIN_PLAUSIBLE_MTIME_MS: i64 = 946_684_800_000;
+#[doc(hidden)]
+pub const MIN_PLAUSIBLE_MTIME_MS: i64 = 946_684_800_000;
 
 /// Compares local mtime (epoch millis) with the remote modification time
 /// (epoch millis or ISO-8601) at second granularity. Returns true when the
@@ -304,13 +311,21 @@ pub fn plan(input: &PlanInput) -> Vec<Op> {
     let order = ordered_paths(input.baseline, input.local, input.remote);
 
     // Names already taken anywhere in the tree, used to pick conflict copy
-    // names without rescanning both sides once per conflict.
-    let taken: HashSet<String> = input
+    // names without rescanning both sides once per conflict. Excluded
+    // paths are pruned from the scans but their names still exist on both
+    // sides: a conflict copy must never take one (writing to an excluded
+    // path would violate the exclusion).
+    let mut taken: HashSet<String> = input
         .local
         .keys()
         .chain(input.remote.keys())
         .map(|p| p.last().cloned().unwrap_or_default())
         .collect();
+    for rel in input.excluded {
+        if let Some(name) = rel.last() {
+            taken.insert(name.clone());
+        }
+    }
 
     // Phase A: creates and transfers.
     for &rel in &order {

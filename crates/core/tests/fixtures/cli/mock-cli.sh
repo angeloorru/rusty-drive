@@ -124,7 +124,11 @@ case "${RD_MOCK_SCENARIO:-ok}" in
         fi
         case "${2:-}" in
           list)
-            echo '[]'
+            if [ -n "${RD_MOCK_LIST:-}" ]; then
+              echo "$RD_MOCK_LIST"
+            else
+              echo '[]'
+            fi
             exit 0 ;;
           size)
             echo '{"size":42}'

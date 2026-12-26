@@ -5,10 +5,18 @@
 //! `remote_missing` safety counter: consecutive complete remote scans in
 //! which the remote side of this row was absent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use rusqlite::OptionalExtension;
+
 use crate::model::{BaselineRow, LocalStat, RelPath, RemoteStat};
+
+/// Meta key holding the exclusion set (JSON array of rel paths).
+pub const EXCLUSIONS_KEY: &str = "exclusions";
+/// Meta key holding the exclusion set the engine last applied (its own
+/// bookkeeping, used to detect un-exclusions).
+pub const APPLIED_EXCLUSIONS_KEY: &str = "applied_exclusions";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -164,11 +172,68 @@ impl StateDb {
     }
 
     /// Drop the whole baseline (login/logout/pair change). Local files and
-    /// the remote side are never touched.
+    /// the remote side are never touched. Exclusions survive (restore-from
+    /// -cloud reuses this path and must keep them).
     pub fn clear(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM baseline", [])?;
         self.conn
             .execute("DELETE FROM meta WHERE key = 'pair_uuid'", [])?;
+        Ok(())
+    }
+
+    /// Excluded rel paths (absent key = empty set). A corrupt value fails
+    /// closed: the caller must stop, never plan with unknown exclusions.
+    pub fn exclusions(&self) -> Result<HashSet<RelPath>> {
+        self.read_exclusion_set(EXCLUSIONS_KEY)
+    }
+
+    /// The exclusion set the engine last ran a pass with (its own
+    /// bookkeeping; absent = no exclusions were active).
+    pub fn applied_exclusions(&self) -> Result<HashSet<RelPath>> {
+        self.read_exclusion_set(APPLIED_EXCLUSIONS_KEY)
+    }
+
+    /// Replace the exclusion set. The pair change flow calls this with an
+    /// empty set explicitly (a new tree means the old rel paths are void).
+    pub fn set_exclusions(&mut self, exclusions: &HashSet<RelPath>) -> Result<()> {
+        self.write_exclusion_set(EXCLUSIONS_KEY, exclusions)
+    }
+
+    /// Record the exclusion set a pass just ran with.
+    pub fn set_applied_exclusions(&mut self, exclusions: &HashSet<RelPath>) -> Result<()> {
+        self.write_exclusion_set(APPLIED_EXCLUSIONS_KEY, exclusions)
+    }
+
+    /// Drop one meta key (pair-change cleanup).
+    #[doc(hidden)]
+    pub fn delete_meta(&mut self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    fn read_exclusion_set(&self, key: &str) -> Result<HashSet<RelPath>> {
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?;
+        let Some(value) = value else {
+            return Ok(HashSet::new());
+        };
+        let list: Vec<RelPath> =
+            serde_json::from_str(&value).map_err(|e| StateError::Corrupt(e.to_string()))?;
+        Ok(list.into_iter().collect())
+    }
+
+    fn write_exclusion_set(&mut self, key: &str, exclusions: &HashSet<RelPath>) -> Result<()> {
+        let mut list: Vec<&RelPath> = exclusions.iter().collect();
+        list.sort();
+        let json = serde_json::to_string(&list).map_err(|e| StateError::Corrupt(e.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            rusqlite::params![key, json],
+        )?;
         Ok(())
     }
 

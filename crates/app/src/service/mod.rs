@@ -6,190 +6,40 @@
 //! QObject side only drains events during `pollEvents()`, so nothing
 //! crosses threads into Qt).
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
-use rusty_drive_core::{DriveCli, RemotePath, SubprocessCli, keyring, locate, surface};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tracing::{debug, error, info, warn};
-
-use rusty_drive_sync::state::StateDb;
+use crossbeam_channel::Sender;
+use rusty_drive_core::{DriveCli, SubprocessCli, locate, surface};
+use tokio::sync::mpsc::UnboundedSender;
+use tracing::{debug, warn};
 
 use crate::settings::{AccountCache, Settings};
-use crate::uistate::{Screen, SyncState, SyncStatus, UiState};
+use crate::uistate::{Screen, SyncState, UiState};
 
 #[doc(hidden)]
 pub mod account;
 #[doc(hidden)]
+pub mod actor;
+#[doc(hidden)]
+pub mod exclusions;
+#[doc(hidden)]
 pub mod login;
+#[doc(hidden)]
+pub mod pair;
+#[doc(hidden)]
+pub mod profile;
+#[doc(hidden)]
+pub mod session;
 #[doc(hidden)]
 pub mod sync;
 
-use account::AccountUpdate;
-use login::LoginEvent;
-use sync::{Hint, SyncUpdate};
-
-type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
-
-#[derive(Debug)]
-pub enum Command {
-    Initialize,
-    BeginLogin,
-    CancelLogin,
-    Logout,
-    SetCliPath(String),
-    /// Install a picked profile image and record it in the settings.
-    SetProfileImage(String),
-    /// Remove the installed profile image and clear it from the settings.
-    RemoveProfileImage,
-    /// Configure (or reconfigure) the local <-> remote sync pair.
-    SetPair {
-        local: String,
-        remote: String,
-    },
-    /// Trigger a reconciliation pass immediately.
-    SyncNow,
-    /// Reset the sync baseline and re-download from the cloud.
-    RestoreFromCloud,
-    /// Confirm a local deletion (the local folder scanned empty).
-    ConfirmLocalDeletion,
-    /// Enable/disable starting at login (XDG autostart entry).
-    SetAutostart(bool),
-    /// Re-check the installed CLI version and freshness (login footer).
-    CheckCli,
-    /// Clear the last error shown in the UI.
-    ClearError,
-    /// Re-fetch the account dashboard panel (tray menu "Show window").
-    RefreshAccount,
-    Shutdown,
-}
-
-#[derive(Debug)]
-pub enum Event {
-    StateChanged(Box<UiState>),
-    /// Sent right before the actor exits after `Command::Shutdown`.
-    ShutdownComplete,
-}
-
-/// Internal messages routed back into the service actor from the sync
-/// loop and the login task.
-#[derive(Debug)]
+use actor::WakeFn;
+pub use actor::{Command, Event, Internal, ServiceHandle, spawn};
 #[doc(hidden)]
-pub enum Internal {
-    Sync(SyncUpdate),
-    Login(LoginEvent),
-    /// Result of an account dashboard fetch pass.
-    Account(AccountUpdate),
-    /// The sync loop thread of the given generation has exited (early
-    /// init failure or shutdown); the actor drops its hints channel.
-    LoopExited {
-        generation: u64,
-    },
-}
+pub use session::{keyring_probe_needed, login_reset_state, validate_cli_path};
 
-/// Handle handed to the UI side.
-#[derive(Clone)]
-pub struct ServiceHandle {
-    tx: UnboundedSender<Command>,
-    rx: Arc<Mutex<Receiver<Event>>>,
-    /// Cleared when the service actor thread exits.
-    alive: Arc<AtomicBool>,
-    #[doc(hidden)]
-    pub wake: Arc<Mutex<Option<WakeFn>>>,
-}
-
-impl ServiceHandle {
-    pub fn send(&self, cmd: Command) {
-        if let Err(e) = self.tx.send(cmd) {
-            warn!(command = ?e.0, "service command channel closed; command dropped");
-        }
-    }
-
-    /// True when the service actor thread has exited (the event channel
-    /// is closed), so callers can fail safe instead of waiting forever.
-    #[doc(hidden)]
-    pub fn disconnected(&self) -> bool {
-        !self.alive.load(Ordering::SeqCst)
-    }
-
-    /// Register a callback invoked after a state event is queued, used by
-    /// the Qt controller to wake the UI thread instead of polling.
-    pub fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
-        *self.wake.lock().expect("wake lock poisoned") = Some(Arc::new(wake));
-    }
-
-    /// Drain all pending events (called from the UI thread).
-    pub fn drain(&self) -> Vec<Event> {
-        let rx = self.rx.lock().expect("event receiver poisoned");
-        rx.try_iter().collect()
-    }
-}
-
-pub fn spawn() -> ServiceHandle {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
-    let (evt_tx, evt_rx) = unbounded::<Event>();
-    let wake: Arc<Mutex<Option<WakeFn>>> = Arc::new(Mutex::new(None));
-    let wake_thread = wake.clone();
-    let alive = Arc::new(AtomicBool::new(true));
-    let alive_thread = alive.clone();
-
-    std::thread::Builder::new()
-        .name("rd-service".into())
-        .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("service runtime");
-            rt.block_on(run_loop(cmd_rx, evt_tx, wake_thread));
-            alive_thread.store(false, Ordering::SeqCst);
-        })
-        .expect("service thread");
-
-    ServiceHandle {
-        tx: cmd_tx,
-        rx: Arc::new(Mutex::new(evt_rx)),
-        alive,
-        wake,
-    }
-}
-
-async fn run_loop(
-    mut cmd_rx: UnboundedReceiver<Command>,
-    evt_tx: Sender<Event>,
-    wake: Arc<Mutex<Option<WakeFn>>>,
-) {
-    // Sync status and login progress travel on an internal channel so the
-    // service applies them to its state before the next publish reaches
-    // the UI.
-    let (internal_tx, mut internal_rx) = tokio::sync::mpsc::unbounded_channel::<Internal>();
-    let mut service = Service::new(evt_tx, internal_tx);
-    service.wake = wake;
-    loop {
-        // Wake immediately on either channel; the async select also lets
-        // the tokio-spawned login task run while the actor waits.
-        tokio::select! {
-            cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(cmd) => {
-                        if !service.handle(cmd).await {
-                            break;
-                        }
-                    }
-                    None => break,
-                }
-            }
-            msg = internal_rx.recv() => {
-                match msg {
-                    Some(msg) => service.apply_internal(msg).await,
-                    None => break,
-                }
-            }
-        }
-    }
-    debug!("service loop ended");
-}
+use account::AccountUpdate;
+use sync::{Hint, SyncUpdate};
 
 #[doc(hidden)]
 pub struct Service {
@@ -336,104 +186,6 @@ impl Service {
         }
     }
 
-    /// The CLI binary vanished mid-session: switch to a newly located
-    /// binary when one exists, otherwise show the missing-CLI screen and
-    /// stop the loop.
-    async fn handle_cli_missing(&mut self, detail: Option<String>) {
-        let explicit = self
-            .settings
-            .cli_path
-            .as_ref()
-            .map(|p| crate::url::to_path_or_raw(p));
-        match locate::locate(explicit.as_deref()) {
-            None => {
-                warn!("CLI unavailable; showing the missing-CLI screen");
-                self.stop_sync_loop().await;
-                self.cli = None;
-                self.publish(UiState {
-                    screen: Screen::CliMissing,
-                    error: detail,
-                    ..Default::default()
-                });
-            }
-            Some(located) => {
-                let current = self.cli.as_ref().map(|c| c.path().to_path_buf());
-                if current.as_deref() != Some(located.path.as_path()) {
-                    info!(path = %located.path.display(), "CLI moved; switching to the new path");
-                    let new_cli = Arc::new(SubprocessCli::new(located.path));
-                    self.cli = Some(new_cli.clone());
-                    if let (Some(local), Some(remote)) = (
-                        self.settings.local_root.clone(),
-                        self.settings.remote_root.clone(),
-                    ) {
-                        self.start_sync_loop(new_cli, &local, &remote).await;
-                    }
-                }
-            }
-        }
-    }
-
-    fn on_sync_loop_exited(&mut self, generation: u64) {
-        if generation != self.sync_gen {
-            debug!(
-                generation,
-                current = self.sync_gen,
-                "ignoring stale sync loop exit"
-            );
-            return;
-        }
-        debug!("sync loop exited; clearing hints channel");
-        self.sync_hints = None;
-        self.sync_shutdown = None;
-        if let Some(thread) = self.sync_loop.take() {
-            // The loop thread is on its way out; reap it off the actor
-            // thread instead of blocking the actor on join.
-            let _ = std::thread::Builder::new()
-                .name("rd-sync-join".into())
-                .spawn(move || {
-                    let _ = thread.join();
-                });
-        }
-    }
-
-    #[doc(hidden)]
-    pub async fn apply_login_event(&mut self, event: LoginEvent) {
-        if event.id() != self.login_gen {
-            debug!(
-                id = event.id(),
-                current = self.login_gen,
-                "ignoring stale login event"
-            );
-            return;
-        }
-        match event {
-            LoginEvent::Url { url, .. } => {
-                debug!("sign-in URL available");
-                self.state.login_url = Some(url);
-                self.publish(self.state.clone());
-            }
-            LoginEvent::Failed { message, .. } => {
-                self.login_cancel = None;
-                self.state.busy = false;
-                self.state.login_url = None;
-                self.state.error = Some(message);
-                self.publish(self.state.clone());
-            }
-            LoginEvent::TimedOut { .. } => {
-                self.login_cancel = None;
-                self.state.busy = false;
-                self.state.login_url = None;
-                self.state.error = Some("Login timed out.".into());
-                self.publish(self.state.clone());
-            }
-            LoginEvent::Succeeded { .. } => {
-                self.login_cancel = None;
-                debug!("login succeeded");
-                self.on_authenticated().await;
-            }
-        }
-    }
-
     fn publish(&mut self, mut state: UiState) {
         // The avatar is a local preference owned by the settings; stamp it
         // here so every publish path (including fresh
@@ -467,17 +219,9 @@ impl Service {
         self.publish_current();
     }
 
-    /// Cancel an in-flight login (if any) and invalidate its events.
-    fn abort_login(&mut self) {
-        if let Some(tx) = self.login_cancel.take() {
-            let _ = tx.send(true);
-        }
-        self.login_gen = self.login_gen.wrapping_add(1);
-    }
-
     /// Forward a recovery/refresh hint to the running sync loop. Clears
     /// the empty-folder confirmation flag once the hint is delivered.
-    fn forward_hint(&mut self, hint: Hint) {
+    pub(crate) fn forward_hint(&mut self, hint: Hint) {
         let Some(hints) = &self.sync_hints else {
             debug!(?hint, "sync loop not running; ignoring hint");
             return;
@@ -515,6 +259,10 @@ impl Service {
             Command::SetProfileImage(path) => self.set_profile_image(&path),
             Command::RemoveProfileImage => self.remove_profile_image(),
             Command::SetPair { local, remote } => self.set_pair(&local, &remote).await,
+            Command::OpenExclusionPicker => self.open_exclusion_picker().await,
+            Command::CloseExclusionPicker => self.close_exclusion_picker(),
+            Command::ExclusionPickerList { path } => self.exclusion_picker_list(&path).await,
+            Command::SetExclusions { paths } => self.set_exclusions(&paths),
             Command::SyncNow => {
                 if let Some(hints) = &self.sync_hints {
                     let _ = hints.send(Hint::Sync);
@@ -548,194 +296,6 @@ impl Service {
         true
     }
 
-    // ---- startup / login ----
-
-    #[doc(hidden)]
-    pub async fn initialize(&mut self) {
-        self.abort_login();
-        self.stop_sync_loop().await;
-        self.sync_gen = self.sync_gen.wrapping_add(1);
-        self.cli = None;
-        self.sync = SyncState::default();
-
-        let explicit = self
-            .settings
-            .cli_path
-            .as_ref()
-            .map(|p| crate::url::to_path_or_raw(p));
-        let Some(located) = locate::locate(explicit.as_deref()) else {
-            warn!("CLI binary not found");
-            self.publish(UiState {
-                screen: Screen::CliMissing,
-                ..Default::default()
-            });
-            return;
-        };
-        debug!(path = %located.path.display(), source = ?located.source, "CLI located");
-        let cli = Arc::new(SubprocessCli::new(located.path));
-
-        match cli.version().await {
-            Ok(version) => {
-                self.cli = Some(cli.clone());
-                let surf = surface::Surface::from_cli_version(&version);
-                debug!(cli = %version.cli, sdk = %version.sdk, "CLI version");
-                let fresh =
-                    crate::version::freshness(&surf.version, crate::version::CLI_TESTED_VERSION);
-                let mut state = UiState {
-                    cli_version: Some(version.cli),
-                    cli_untested: !surf.known,
-                    cli_tested: Some(crate::version::CLI_TESTED_VERSION.to_owned()),
-                    cli_freshness: fresh,
-                    ..Default::default()
-                };
-                if state.cli_untested {
-                    warn!("untested CLI version, proceeding with probed surface assumptions");
-                }
-                match fresh {
-                    Some(crate::version::CliFreshness::Outdated) => warn!(
-                        installed = %surf.version,
-                        tested = crate::version::CLI_TESTED_VERSION,
-                        "installed CLI is older than the tested version"
-                    ),
-                    Some(crate::version::CliFreshness::Newer) => info!(
-                        installed = %surf.version,
-                        tested = crate::version::CLI_TESTED_VERSION,
-                        "installed CLI is newer than the tested version"
-                    ),
-                    _ => {}
-                }
-
-                // Keyring probe only matters when the CLI uses the OS secret
-                // store (no credential-store override), and never inside
-                // Flatpak (the host CLI owns the keyring).
-                let cred_store = cli.env().credentials_store.clone();
-                let cred_store_set = cred_store.is_some()
-                    || std::env::var_os("PROTON_DRIVE_CREDENTIALS_STORE").is_some();
-                if keyring_probe_needed(rusty_drive_core::locate::in_flatpak(), cred_store_set) {
-                    match keyring::probe_secret_service(cred_store.as_deref()).await {
-                        keyring::KeyringStatus::Available => {}
-                        keyring::KeyringStatus::Unavailable => {
-                            warn!("no Secret Service provider on the session bus");
-                            state.screen = Screen::KeyringHelp;
-                            self.publish(state);
-                            return;
-                        }
-                        keyring::KeyringStatus::Unknown(e) => {
-                            warn!("keyring probe inconclusive: {e}");
-                        }
-                    }
-                }
-
-                info!("keyring probe done");
-                match cli.is_authenticated().await {
-                    Ok(true) => {
-                        self.state = state;
-                        self.on_authenticated().await;
-                    }
-                    Ok(false) => {
-                        info!("not authenticated; showing login");
-                        state.screen = Screen::Login;
-                        self.publish(state);
-                    }
-                    Err(e) => {
-                        // Offline at startup: stay on login, surface a
-                        // friendly error (Retry re-runs initialize).
-                        warn!(error = %e, "liveness probe failed");
-                        state.screen = Screen::Login;
-                        state.error = Some(user_facing_core_error(&e));
-                        self.publish(state);
-                    }
-                }
-            }
-            Err(e) => {
-                error!(error = %e, "cannot run CLI version probe");
-                self.publish(UiState {
-                    screen: Screen::CliMissing,
-                    error: Some(user_facing_core_error(&e)),
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
-    /// Post-authentication setup shared by startup and a completed login:
-    /// show the drive screen, probe autostart, and start the configured
-    /// sync pair if there is one.
-    async fn on_authenticated(&mut self) {
-        info!("authenticated; starting drive session");
-        self.state.screen = Screen::Drive;
-        self.state.busy = false;
-        self.state.error = None;
-        self.state.login_url = None;
-        self.state.account = None;
-        self.refresh_account();
-        self.sync = SyncState::default();
-        self.sync.autostart = crate::xdg::autostart_entry_exists();
-        match (
-            self.settings.local_root.clone(),
-            self.settings.remote_root.clone(),
-            self.cli.clone(),
-        ) {
-            (Some(local), Some(remote), Some(cli)) => {
-                self.start_sync_loop(cli, &local, &remote).await;
-            }
-            (Some(_), Some(_), None) => {
-                self.set_error("CLI not ready");
-            }
-            _ => {}
-        }
-        self.publish_current();
-    }
-
-    #[doc(hidden)]
-    pub async fn begin_login(&mut self) {
-        // Cancel and invalidate any previous attempt before starting a new
-        // one.
-        self.abort_login();
-        let id = self.login_gen;
-
-        if self.cli.is_none() {
-            self.initialize().await;
-            return;
-        }
-
-        let mut state = self.state.clone();
-        state.busy = true;
-        state.error = None;
-        state.login_url = None;
-        self.publish(state);
-
-        let (attempt, start_err) = match self.cli.as_ref().expect("checked").login().await {
-            Ok(attempt) => (Some(attempt), None),
-            Err(e) => {
-                error!(error = %e, "cannot start login");
-                (None, Some(user_facing_core_error(&e)))
-            }
-        };
-
-        if let Some(err) = start_err {
-            let mut state = self.state.clone();
-            state.busy = false;
-            state.error = Some(err);
-            self.publish(state);
-            return;
-        }
-
-        let attempt = attempt.expect("no error implies an attempt");
-        let liveness_cli = Arc::new(SubprocessCli::new(
-            self.cli.as_ref().expect("cli").path().to_owned(),
-        ));
-        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        self.login_cancel = Some(cancel_tx);
-        tokio::spawn(login::login_task(
-            id,
-            attempt,
-            liveness_cli,
-            self.internal_tx.clone(),
-            cancel_rx,
-        ));
-    }
-
     /// Spawn an account dashboard fetch pass; the result arrives as
     /// [`Internal::Account`]. The task is read-only on the session: it
     /// never refreshes tokens, so it cannot interfere with the CLI. At
@@ -754,45 +314,6 @@ impl Service {
         let cache = self.settings.account_cache.clone();
         let internal = self.internal_tx.clone();
         tokio::spawn(account::account_task(cli, cache, internal));
-    }
-
-    #[doc(hidden)]
-    pub fn cancel_login(&mut self) {
-        self.abort_login();
-        let mut state = self.state.clone();
-        state.busy = false;
-        state.login_url = None;
-        self.publish(state);
-    }
-
-    #[doc(hidden)]
-    pub async fn logout(&mut self) {
-        // Stop the sync loop and any in-flight login before signing out.
-        self.abort_login();
-        self.stop_sync_loop().await;
-        self.sync_gen = self.sync_gen.wrapping_add(1);
-        self.sync = SyncState::default();
-        if let Some(cli) = self.cli.clone() {
-            if let Err(e) = cli.logout().await {
-                warn!(error = %e, "logout");
-            }
-        }
-        // Drop the cached account data: it belongs to the signed-out
-        // account and must not leak into a different account's session.
-        self.account_inflight = false;
-        if self.settings.account_cache.is_some() {
-            let mut new_settings = self.settings.clone();
-            new_settings.account_cache = None;
-            if let Err(e) = crate::settings::save(&new_settings) {
-                warn!(error = %e, "cannot clear account cache on logout");
-            } else {
-                self.settings = new_settings;
-            }
-        }
-        self.publish(login_reset_state(&self.state));
-        // The login footer re-checks the CLI when the page is shown again:
-        // the user may have replaced the binary while signed in.
-        self.check_cli().await;
     }
 
     /// Re-run the CLI version probe while the login screen is showing
@@ -841,180 +362,6 @@ impl Service {
         self.publish(self.state.clone());
     }
 
-    // ---- sync engine lifecycle ----
-
-    #[doc(hidden)]
-    pub async fn set_pair(&mut self, local: &str, remote: &str) {
-        self.state.pair_busy = true;
-        self.state.error = None;
-        self.publish_current();
-        let result = self.apply_pair(local, remote).await;
-        if let Err(message) = result {
-            self.state.error = Some(message);
-        }
-        self.state.pair_busy = false;
-        self.publish_current();
-    }
-
-    /// Inner of [`Self::set_pair`]: all fallible checks and mutations,
-    /// returning a user-facing error message instead of publishing.
-    async fn apply_pair(&mut self, local: &str, remote: &str) -> Result<(), String> {
-        // The setup UI passes a plain path, but accept file:// URLs too
-        // (older UI builds sent the raw folder-dialog URL). Create the
-        // folder, canonicalize it once, and use the normalized values for
-        // settings, pair hashing, and the sync loop.
-        let local_path = crate::url::to_path_or_raw(local);
-        if let Err(e) = std::fs::create_dir_all(&local_path) {
-            return Err(format!("Cannot use local folder: {e}"));
-        }
-        let local_path = std::fs::canonicalize(&local_path)
-            .or_else(|_| std::path::absolute(&local_path))
-            .unwrap_or(local_path);
-        let local_key = local_path.display().to_string();
-        let remote_path =
-            RemotePath::parse(remote).map_err(|_| format!("Invalid remote folder: {remote}"))?;
-        let remote_key = remote_path.as_str().to_owned();
-        let Some(cli) = self.cli.clone() else {
-            return Err("CLI not ready".into());
-        };
-        // Syncing the whole drive root (/my-files) is allowed: the engine's
-        // safety gates (no deletions on initial sync, complete-scan-gated
-        // deletes, trash-only) make it safe, this is the MEGA-like mode.
-        match cli.info(&remote_path).await {
-            Ok(_) => {}
-            // A missing folder is expected on first setup: create it.
-            Err(e) if e.kind() == Some(rusty_drive_core::CliErrorKind::NotFound) => {
-                let Some(parent) = remote_path.parent() else {
-                    return Err("invalid remote folder".into());
-                };
-                let name = remote_path.file_name().unwrap_or_else(|| "Synced".into());
-                if let Err(create_err) = cli.create_folder(&parent, &name).await {
-                    warn!(error = %create_err, "cannot create remote folder");
-                    return Err(format!(
-                        "cannot create remote folder: {}",
-                        user_facing_core_error(&create_err)
-                    ));
-                }
-                debug!(path = %remote_path, "created remote sync folder");
-            }
-            Err(e) => {
-                warn!(error = %e, "remote folder probe failed");
-                return Err(format!(
-                    "remote folder not reachable: {}",
-                    user_facing_core_error(&e)
-                ));
-            }
-        }
-
-        let pair_changed = self.settings.local_root.as_deref() != Some(local_key.as_str())
-            || self.settings.remote_root.as_deref() != Some(remote_key.as_str());
-        self.stop_sync_loop().await;
-        if pair_changed {
-            // A different pair means a different tree: drop the old
-            // baseline so the first pass is an initial (no-delete) sync.
-            reset_pair_state(&local_key, &remote_key)?;
-        }
-        let mut new_settings = self.settings.clone();
-        new_settings.local_root = Some(local_key.clone());
-        new_settings.remote_root = Some(remote_key.clone());
-        crate::settings::save(&new_settings).map_err(|e| format!("Cannot save settings: {e}"))?;
-        self.settings = new_settings;
-        self.state.error = None;
-        self.start_sync_loop(cli, &local_key, &remote_key).await;
-        Ok(())
-    }
-
-    #[doc(hidden)]
-    pub async fn start_sync_loop(&mut self, cli: Arc<SubprocessCli>, local: &str, remote: &str) {
-        self.stop_sync_loop().await;
-        info!(local = %local, remote = %remote, "starting sync loop");
-        let local_path = crate::url::to_path_or_raw(local);
-        let local_key = local_path.display().to_string();
-        let Ok(remote_path) = RemotePath::parse(remote) else {
-            self.set_error(format!("Invalid remote folder: {remote}"));
-            return;
-        };
-        let remote_key = remote_path.as_str().to_owned();
-        self.sync_gen = self.sync_gen.wrapping_add(1);
-        let generation = self.sync_gen;
-        let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel::<Hint>();
-        // Debounced watcher hints share the manual-hint channel; the
-        // initial startup hint below bypasses the debouncer.
-        let watch_hint_tx = hint_tx.clone();
-        let updates = self.internal_tx.clone();
-        let updates_for_exit = self.internal_tx.clone();
-        let mut state = self.sync.clone();
-        state.status = SyncStatus::Running;
-        state.phase = None;
-        state.local_root = Some(local_key);
-        state.remote_root = Some(remote_key);
-        state.last_result = None;
-        state.settled = false;
-        state.emptied = false;
-        self.sync = state;
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        // The engine owns a SQLite connection (not Send), so it runs on a
-        // dedicated thread with its own single-threaded runtime instead of
-        // a tokio::spawn task.
-        let thread = std::thread::Builder::new()
-            .name("rd-sync".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("sync runtime");
-                rt.block_on(sync::sync_loop(
-                    cli,
-                    local_path,
-                    remote_path,
-                    updates,
-                    generation,
-                    watch_hint_tx,
-                    hint_rx,
-                    shutdown_rx,
-                ));
-                // Tell the actor the loop is gone (early init failure or
-                // shutdown) so it never keeps a dead hints channel.
-                let _ = updates_for_exit.send(Internal::LoopExited { generation });
-            })
-            .expect("sync thread");
-        self.sync_loop = Some(thread);
-        self.sync_hints = Some(hint_tx.clone());
-        self.sync_shutdown = Some(shutdown_tx);
-        // First pass runs immediately (the loop otherwise waits for the
-        // timer or a watcher event).
-        let _ = hint_tx.send(Hint::Sync);
-        self.publish_current();
-    }
-
-    #[doc(hidden)]
-    pub async fn stop_sync_loop(&mut self) {
-        if let Some(shutdown) = self.sync_shutdown.take() {
-            let _ = shutdown.send(true);
-        }
-        self.sync_hints = None;
-        let thread = self.sync_loop.take();
-        // Reset the displayed sync state to unconfigured while keeping the
-        // autostart probe result: a stopped loop must never leave a stale
-        // Running status behind.
-        let autostart = self.sync.autostart;
-        self.sync = SyncState {
-            autostart,
-            ..SyncState::default()
-        };
-        let Some(thread) = thread else {
-            return;
-        };
-        // Join on a helper thread so the actor runtime is not blocked while
-        // the in-flight pass is cancelled and the sync thread exits.
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = thread.join();
-            let _ = done_tx.send(());
-        });
-        let _ = done_rx.await;
-    }
-
     /// Write or remove the XDG autostart entry (start minimized at login).
     #[doc(hidden)]
     pub fn set_autostart(&mut self, enabled: bool) {
@@ -1050,96 +397,13 @@ impl Service {
         self.sync.autostart = enabled;
         self.publish_current();
     }
-
-    /// Install a picked profile image and persist its path in the settings.
-    /// The image is staged first, settings are saved, and only then the
-    /// previous avatar is replaced, so a save failure never leaves the
-    /// settings pointing at a deleted file.
-    #[doc(hidden)]
-    pub fn set_profile_image(&mut self, path: &str) {
-        let src = crate::url::to_path_or_raw(path);
-        let staged = match crate::profile::stage(&src) {
-            Ok(staged) => staged,
-            Err(message) => {
-                self.set_profile_error(message);
-                return;
-            }
-        };
-        let mut new_settings = self.settings.clone();
-        new_settings.profile_image_ext = Some(staged.extension().to_string());
-        if let Err(e) = crate::settings::save(&new_settings) {
-            staged.cleanup();
-            self.set_profile_error(format!("Cannot save settings: {e}"));
-            return;
-        }
-        self.settings = new_settings;
-        if let Err(message) = crate::profile::commit(&staged) {
-            self.set_profile_error(message);
-            return;
-        }
-        // The path is usually the same on every pick, so bump the
-        // version to make the published state change and the UI reload
-        // the image.
-        self.state.profile_error = None;
-        self.profile_image_version = self.profile_image_version.wrapping_add(1);
-        self.publish_current();
-    }
-
-    /// Remove the installed profile image and clear it from the settings.
-    /// Settings are saved before the files go, so a save failure leaves
-    /// the avatar and the settings consistent.
-    #[doc(hidden)]
-    pub fn remove_profile_image(&mut self) {
-        let mut new_settings = self.settings.clone();
-        new_settings.profile_image_ext = None;
-        if let Err(e) = crate::settings::save(&new_settings) {
-            self.set_profile_error(format!("Cannot save settings: {e}"));
-            return;
-        }
-        self.settings = new_settings;
-        crate::profile::remove();
-        // Bump so the published state changes and the UI drops the image.
-        self.state.profile_error = None;
-        self.profile_image_version = self.profile_image_version.wrapping_add(1);
-        self.publish_current();
-    }
-
-    /// Record a profile image operation failure and republish.
-    #[doc(hidden)]
-    pub fn set_profile_error(&mut self, message: impl Into<String>) {
-        self.state.profile_error = Some(message.into());
-        self.publish_current();
-    }
-
-    /// The avatar as a ready `file://` URL with the install generation
-    /// in the query, so the UI reloads the same path on every pick.
-    /// Percent-encoding happens here, in one place, instead of QML
-    /// string building.
-    fn profile_image_url(&self) -> Option<String> {
-        let ext = self.settings.profile_image_ext.as_deref()?;
-        let path = crate::profile::avatar_path(ext);
-        let encoded = crate::url::percent_encode_path(&path.display().to_string());
-        Some(format!("file://{encoded}?v={}", self.profile_image_version))
-    }
-}
-
-/// Check that `path` is a regular executable file (SetCliPath validation).
-#[doc(hidden)]
-pub fn validate_cli_path(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let invalid = || format!("Not an executable file: {}", path.display());
-    let meta = std::fs::metadata(path).map_err(|_| invalid())?;
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 /// Friendly sentence for a core CLI error in login/probe paths. Full
 /// sentences for the login/setup screens, deliberately separate from the
 /// compact status-line wording of `user_facing_error` in the sync module
 /// (drive screen and tray tooltip).
-fn user_facing_core_error(e: &rusty_drive_core::Error) -> String {
+pub(crate) fn user_facing_core_error(e: &rusty_drive_core::Error) -> String {
     use rusty_drive_core::{CliErrorKind, Error as CoreError};
     match e {
         CoreError::Launch(_) => "The CLI client could not be started.".into(),
@@ -1165,38 +429,4 @@ fn quote_exec(path: &str) -> String {
         .replace('`', "\\`")
         .replace('$', "\\$");
     format!("\"{escaped}\"")
-}
-
-/// Clear the per-pair baseline state for a freshly switched pair.
-fn reset_pair_state(local: &str, remote: &str) -> Result<(), String> {
-    let pdir = crate::xdg::pair_dir(local, remote);
-    std::fs::create_dir_all(&pdir).map_err(|e| format!("Cannot create state directory: {e}"))?;
-    let mut db = StateDb::open(&pdir.join("state.db"))
-        .map_err(|e| format!("Cannot open state database: {e}"))?;
-    db.clear()
-        .map_err(|e| format!("Cannot reset sync state: {e}"))?;
-    Ok(())
-}
-
-/// The state published after logout: back to the login screen, keeping
-/// the CLI probe fields (version, untested flag, freshness), which are
-/// about the binary, not the session.
-#[doc(hidden)]
-pub fn login_reset_state(current: &UiState) -> UiState {
-    UiState {
-        screen: Screen::Login,
-        cli_version: current.cli_version.clone(),
-        cli_untested: current.cli_untested,
-        cli_tested: current.cli_tested.clone(),
-        cli_freshness: current.cli_freshness,
-        ..Default::default()
-    }
-}
-
-/// Whether the Secret Service keyring probe should run. Inside Flatpak
-/// the host CLI owns the keyring, so probing the sandbox bus would
-/// wrongly report it missing.
-#[doc(hidden)]
-pub fn keyring_probe_needed(in_flatpak: bool, cred_store_set: bool) -> bool {
-    !in_flatpak && !cred_store_set
 }

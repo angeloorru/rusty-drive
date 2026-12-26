@@ -61,6 +61,22 @@ impl RemoteStat {
             fingerprint,
         }
     }
+
+    /// True when a local file and a remote node agree that the remote side
+    /// holds exactly what the local side holds: same plaintext size.
+    /// Used to baseline the engine's own uploads. Timestamps cannot do
+    /// this job: the CLI's server-side stamp is the upload moment, and the
+    /// claimed source mtime is set when the node is first created and
+    /// preserved across revisions (a re-uploaded file keeps its original
+    /// claimed time), so neither ever equals the local file's mtime on a
+    /// later upload. A foreign edit landing between the upload and the
+    /// post-op scan almost always changes the size; equal-size foreign
+    /// edits in that window are accepted (the row then tracks the remote
+    /// node and normal reconciliation applies).
+    #[doc(hidden)]
+    pub fn upload_agrees(l: &LocalStat, r: &RemoteStat) -> bool {
+        l.size == crate::plan::remote_size(r)
+    }
 }
 
 /// One baseline row: both sides as they looked after the last verified op.

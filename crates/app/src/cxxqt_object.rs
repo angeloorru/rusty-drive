@@ -136,6 +136,28 @@ pub mod qobject {
         #[cxx_name = "clearError"]
         fn clear_error(self: Pin<&mut AppController>);
 
+        // ---- Selective sync (exclusions) ----
+
+        #[qinvokable]
+        #[cxx_name = "openExclusionPicker"]
+        fn open_exclusion_picker(self: Pin<&mut AppController>);
+
+        #[qinvokable]
+        #[cxx_name = "closeExclusionPicker"]
+        fn close_exclusion_picker(self: Pin<&mut AppController>);
+
+        /// List one remote folder into the picker ("/"-joined rel path,
+        /// "" = the remote root).
+        #[qinvokable]
+        #[cxx_name = "exclusionPickerList"]
+        fn exclusion_picker_list(self: Pin<&mut AppController>, path: QString);
+
+        /// Replace the exclusion set. `paths` is a JSON array of
+        /// "/"-joined rel paths (QML passes JSON.stringify(list)).
+        #[qinvokable]
+        #[cxx_name = "setExclusions"]
+        fn set_exclusions(self: Pin<&mut AppController>, paths: QString);
+
         #[qinvokable]
         #[cxx_name = "refreshAccount"]
         fn refresh_account(self: Pin<&mut AppController>);
@@ -616,6 +638,42 @@ impl qobject::AppController {
 
     pub fn clear_error(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::ClearError);
+    }
+
+    pub fn open_exclusion_picker(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::OpenExclusionPicker);
+    }
+
+    pub fn close_exclusion_picker(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::CloseExclusionPicker);
+    }
+
+    pub fn exclusion_picker_list(mut self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::ExclusionPickerList {
+                path: path.to_string(),
+            });
+    }
+
+    pub fn set_exclusions(mut self: Pin<&mut Self>, paths: cxx_qt_lib::QString) {
+        // A malformed payload must never clear the exclusion set:
+        // unwrap_or_default() would turn garbage into SetExclusions([]).
+        let Ok(paths) = serde_json::from_str::<Vec<String>>(&paths.to_string()) else {
+            tracing::warn!("setExclusions: malformed payload ignored");
+            return;
+        };
+        self.as_mut()
+            .rust_mut()
+            .service
+            .send(Command::SetExclusions { paths });
     }
 
     pub fn refresh_account(mut self: Pin<&mut Self>) {

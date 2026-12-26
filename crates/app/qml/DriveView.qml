@@ -52,6 +52,9 @@ Item {
     // hangs open() for popups created inside Loader-loaded items), so
     // the popup is owned by the window and this view only signals.
     signal accountRequested()
+    // The selective sync radio was clicked: Main.qml opens the
+    // window-level exclusion picker (same popup-in-Loader reason).
+    signal selectiveSyncRequested()
     // Exposed for Main.qml to position the popup against: ids are not
     // reachable from outside the component.
     property alias avatarCircle: avatar
@@ -153,10 +156,104 @@ Item {
         }
     }
 
-    // Shared form for the setup and "Change…" panels. The remote side is a
-    // choice between the whole My Files drive (the cloud root) and one
-    // folder inside it; the whole-drive option is selected whenever the
-    // value is the root.
+    // The selective sync summary that replaces the radio once exclusions
+    // exist: a check, the excluded count, and an explicit Manage button.
+    component SelectiveSyncManageRow: Rectangle {
+        id: selectiveManage
+        required property int excludedCount
+        required property string remotePath
+        signal clicked()
+
+        height: manageRow.implicitHeight + 24
+        radius: 8
+        color: selectiveManage.hovered ? theme.hoverBg : theme.accentBg
+        border.width: 1
+        border.color: theme.accent
+        property bool hovered: manageMouse.containsMouse
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Manage selective sync")
+        Keys.onSpacePressed: {
+            selectiveManage.clicked()
+            event.accepted = true
+        }
+        Keys.onEnterPressed: {
+            selectiveManage.clicked()
+            event.accepted = true
+        }
+        Keys.onReturnPressed: {
+            selectiveManage.clicked()
+            event.accepted = true
+        }
+        MouseArea {
+            id: manageMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: selectiveManage.clicked()
+        }
+        Row {
+            id: manageRow
+            x: 12
+            width: parent.width - 24
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+            Rectangle {
+                width: 18
+                height: 18
+                radius: 9
+                anchors.verticalCenter: parent.verticalCenter
+                color: theme.accent
+                Text {
+                    anchors.centerIn: parent
+                    text: "✓"
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: (0.299 * theme.accent.r
+                            + 0.587 * theme.accent.g
+                            + 0.114 * theme.accent.b) > 0.6
+                        ? "#000000" : "#ffffff"
+                }
+            }
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - 18 - 2 * parent.spacing
+                       - manageButton.width
+                spacing: 2
+                SelectableText {
+                    theme: root.theme
+                    text: qsTr("Selective sync")
+                    font.bold: true
+                    color: theme.text
+                    width: parent.width
+                }
+                SelectableText {
+                    theme: root.theme
+                    text: {
+                        const base = qsTr("%1 folder(s) or file(s) excluded")
+                            .arg(selectiveManage.excludedCount)
+                        return selectiveManage.remotePath !== "/my-files"
+                            ? base + " · " + selectiveManage.remotePath
+                            : base
+                    }
+                    color: theme.muted
+                    font.pixelSize: 12
+                    width: parent.width
+                }
+            }
+            ThemeButton {
+                id: manageButton
+                text: qsTr("Manage")
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: selectiveManage.clicked()
+            }
+        }
+    }
+
+    // Shared form for the setup and "Change…" panels. The remote side
+    // offers the whole My Files drive (the cloud root) plus the selective
+    // sync picker; the whole-drive option is selected whenever the value
+    // is the root.
     component SyncPairForm: Rectangle {
         id: form
         width: 540
@@ -172,6 +269,9 @@ Item {
         property string remotePath: "/my-files"
         property string errorText: ""
         property int headingPixelSize: 24
+        // Selective sync applies to a configured pair: the setup form
+        // (no pair yet) hides the card instead of failing on save.
+        property bool pairConfigured: true
 
         signal localEdited(string value)
         signal remoteEdited(string value)
@@ -278,12 +378,27 @@ Item {
                     }
                     RemoteOption {
                         width: parent.width
-                        selectable: false // selective sync is not available yet
-                        selected: form.remotePath !== "/my-files"
-                        title: qsTr("A folder inside My Files")
+                        // The picker trigger while nothing is excluded
+                        // yet: a radio fits the "what should sync" choice.
+                        visible: form.pairConfigured
+                                 && !((root.sync.excluded || []).length > 0)
+                        title: qsTr("Selective sync")
                         subtitle: form.remotePath !== "/my-files"
                             ? form.remotePath // legacy pair: show its value
-                            : qsTr("Selective sync is coming soon")
+                            : qsTr("Choose folders and files to exclude")
+                        onClicked: root.selectiveSyncRequested()
+                    }
+                    // Once exclusions exist the choice is made: the radio
+                    // (a state indicator, not a way back into the picker)
+                    // is replaced by a plain manage row with an explicit
+                    // button.
+                    SelectiveSyncManageRow {
+                        visible: form.pairConfigured
+                                 && (root.sync.excluded || []).length > 0
+                        width: parent.width
+                        excludedCount: (root.sync.excluded || []).length
+                        remotePath: form.remotePath
+                        onClicked: root.selectiveSyncRequested()
                     }
                 }
             }
@@ -331,6 +446,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 40
                 anchors.horizontalCenter: parent.horizontalCenter
+                pairConfigured: false // selective sync comes after first sync
                 heading: qsTr("Sync a folder with Rusty Drive")
                 headingPixelSize: 24
                 description: qsTr("Choose a folder on your computer. It becomes a two-way synced folder: add or remove files with Dolphin or any file manager and they sync to the cloud, and changes from your other devices appear in it too.")
@@ -598,7 +714,7 @@ Item {
             border.width: avatar.activeFocus ? 2 : 1
             border.color: avatar.activeFocus
                 ? theme.accent
-                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+                : theme.controlBorder
             clip: true
             // Keyboard and screen readers can reach the account popup
             // like any other button.

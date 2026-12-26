@@ -24,6 +24,7 @@ fn ui_state_roundtrips_and_uses_snake_case() {
         account: None,
         profile_image_url: Some("file:///home/me/.config/rusty-drive/avatar.png?v=7".into()),
         profile_error: Some("not a PNG image".into()),
+        exclusion_picker: Default::default(),
     };
     let json = state.to_json();
     assert!(json.contains("\"screen\":\"login\""), "json: {json}");
