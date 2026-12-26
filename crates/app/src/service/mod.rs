@@ -23,6 +23,8 @@ pub mod actor;
 #[doc(hidden)]
 pub mod exclusions;
 #[doc(hidden)]
+pub mod fm;
+#[doc(hidden)]
 pub mod login;
 #[doc(hidden)]
 pub mod pair;
@@ -39,6 +41,7 @@ pub use actor::{Command, Event, Internal, ServiceHandle, spawn};
 pub use session::{keyring_probe_needed, login_reset_state, validate_cli_path};
 
 use account::AccountUpdate;
+use fm::FmSnapshot;
 use sync::{Hint, SyncUpdate};
 
 #[doc(hidden)]
@@ -90,6 +93,10 @@ pub struct Service {
     /// the same path's contents changed and reload it.
     #[doc(hidden)]
     pub profile_image_version: u64,
+    /// Channel to the file-manager DBus status task (spawned by the
+    /// real actor; absent in direct tests).
+    #[doc(hidden)]
+    pub fm_tx: Option<UnboundedSender<FmSnapshot>>,
 }
 
 impl Service {
@@ -112,6 +119,7 @@ impl Service {
             sync_shutdown: None,
             account_inflight: false,
             profile_image_version: 0,
+            fm_tx: None,
         }
     }
 
@@ -210,7 +218,14 @@ impl Service {
         }
         self.state = state.clone();
         self.last_published = Some(state.clone());
-        let _ = self.evt_tx.send(Event::StateChanged(Box::new(state)));
+        let _ = self
+            .evt_tx
+            .send(Event::StateChanged(Box::new(state.clone())));
+        // Mirror the publish into the file-manager status service; the
+        // FM task diffs and emits DBus signals for actual changes.
+        if let Some(fm) = &self.fm_tx {
+            let _ = fm.send(FmSnapshot::from_ui(&state));
+        }
         let wake = self.wake.lock().ok().and_then(|w| w.clone());
         if let Some(wake) = wake {
             wake();

@@ -24,3 +24,5 @@ rustc-ice-*.txt
 .idea/
 
 docs/
+# Dolphin plugin build directory
+file-manager/build/

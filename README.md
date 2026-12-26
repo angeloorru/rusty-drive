@@ -23,6 +23,8 @@ sync engine, the tray indicator, and the GUI.
 
 ![Main view](resources/screenshots/main.png)
 
+![File Manager view](resources/screenshots/fm.png)
+
 ## Features
 
 - **Two-way sync** of a local folder with any cloud folder (or the
@@ -207,12 +209,17 @@ rm -f  ~/.config/autostart/rusty-drive.desktop \
        ~/.local/state/rusty-drivestaterc \
        ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rusty-drive.lock
 
-# 4. Optional: remove the official CLI too:
+# 4. Remove the Dolphin overlay plugin and emblems (installed
+#    system-wide; the pacman package removes them with -Rns):
+sudo rm -f /usr/lib/qt6/plugins/kf6/overlayicon/proton_drive_overlay.so
+sudo rm -f /usr/share/icons/hicolor/32x32/emblems/proton-drive-fm-*.png
+
+# 5. Optional: remove the official CLI too:
 rm -f  ~/.local/bin/proton-drive
 rm -rf ~/.local/state/proton-drive-cli \
        ~/.cache/proton-drive-cli
 
-# 5. Optional: if built from this repository, delete the repo directory.
+# 6. Optional: if built from this repository, delete the repo directory.
 ```
 
 Your **synced folder and its contents are your data**. It's never
@@ -247,6 +254,32 @@ Proton AG.
 
 See `docs/cli-surface.md` for the probed behavior of the official CLI.
 
+## File manager integration (Dolphin)
+
+Working: per-file sync status emblems in Dolphin at the corner of each
+icon in the synced folder (Icons and Compact views), using the three
+`resources/icons/file-manager` icons (synced / syncing / not-synced).
+The mechanism is Dolphin's KF6 overlay icon plugin API
+(`KOverlayIconPlugin`, plugin category `kf6/overlayicon`), the same one
+the MEGA client uses for its Dolphin badges.
+
+**Supported file managers:**
+
+| File manager | Emblems |
+|---|---|
+| **Dolphin (KDE)** | **Yes, in the Icons and Compact views** (Details and Columns views never draw overlay icons, a Dolphin limitation) |
+| Nautilus (GNOME) | No |
+| Nemo, Caja | No |
+| Thunar (XFCE) | No |
+| Windows Explorer | No |
+| macOS Finder | No |
+
+Both parts are implemented: the DBus status interface in the app
+(serves `io.github.angeloorru.rustydrive.FmStatus` with the current
+global sync state; per-path status comes later) and the C++ Dolphin
+plugin in `file-manager/`. See `file-manager/README.md` for the
+design, the DBus contract, and build notes.
+
 ## FAQ
 
 ### Why does a Rust project use Qt (and is there C++ in the repo)?
@@ -255,8 +288,10 @@ The GUI is built on Qt 6 through
 [cxx-qt](https://github.com/kdab/cxx-qt), which bridges Rust to Qt's C++
 object system: the `#[qobject]` types in `crates/app/src/cxxqt_object.rs`
 are compiled into C++ QObject subclasses by the build system. That
-generated C++ lives only in `target/` and is never committed. There is no
-hand-written C++ anywhere in the repository.
+generated C++ lives only in `target/` and is never committed. The only
+hand-written C++ in the repository is the optional Dolphin plugin in
+`file-manager/` (see File manager integration above); the app itself
+stays pure Rust.
 
 The tray indicator is pure Rust: it speaks the StatusNotifierItem
 protocol over DBus directly (`ksni`, which shares the project's zbus

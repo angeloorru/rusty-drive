@@ -14,6 +14,7 @@ use crate::uistate::UiState;
 
 use super::Service;
 use super::account::AccountUpdate;
+use super::fm;
 use super::login::LoginEvent;
 use super::sync::SyncUpdate;
 
@@ -171,6 +172,13 @@ async fn run_loop(
     let (internal_tx, mut internal_rx) = tokio::sync::mpsc::unbounded_channel::<Internal>();
     let mut service = Service::new(evt_tx, internal_tx);
     service.wake = wake;
+    // File-manager overlay status service (DBus): observes published
+    // snapshots on its own channel and serves the FmStatus interface.
+    // Fails soft when no session bus is available.
+    let (fm_tx, fm_rx) = tokio::sync::mpsc::unbounded_channel::<fm::FmSnapshot>();
+    let fm_model = Arc::new(Mutex::new(fm::FmModel::default()));
+    tokio::spawn(fm::run(fm_model, fm_rx));
+    service.fm_tx = Some(fm_tx);
     loop {
         // Wake immediately on either channel; the async select also lets
         // the tokio-spawned login task run while the actor waits.
