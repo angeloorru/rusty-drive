@@ -26,7 +26,8 @@ sync engine, the tray indicator, and the GUI.
 ## Features
 
 - **Two-way sync** of a local folder with any cloud folder (or the
-  whole drive root, `/my-files`)
+  whole drive root, `/my-files`). Proton Docs and Sheets are cloud-only:
+  they are never downloaded into the synced folder.
 - **Tray indicator** with live status using the official tray
   icons: inactive / active (sign-in) / synchronized / synchronizing /
   warning (incomplete scan) / offline / error
@@ -41,12 +42,19 @@ sync engine, the tray indicator, and the GUI.
   - initial syncs and account switches never delete anything
   - a baseline database prevents echo loops (own uploads are not seen
     as remote changes)
+  - editor swap and lock files (`.kate-swp`, `.swp`, `~lock` and friends)
+    never sync, and never wake a sync pass: sync triggers on the actual
+    save of the real file
 - **Adaptive polling**: local file events trigger instant (debounced) passes;
   settled batches that only touched the remote flip straight back to synchronized; batches that wrote locally get one confirm pass ~2 s later; errors retry every 30 s, offline every 60 s; while idle the polling backs off from 10 s to 5 min, doubling after each clean pass and resetting on local events.
-- **Selective sync**: exclude cloud folders or files so they never sync
-  to this device. Excluding never deletes or moves anything: existing
+- **Selective sync**: in the folder-pair form, pick "Selective sync" to
+  open a browser of your cloud tree and tick the folders or files that
+  should never sync to this device; the form then shows a summary with a
+  Manage button to change the selection. A checked folder excludes its
+  whole subtree. Excluding never deletes or moves anything: existing
   local copies stay in place, frozen and untracked. Un-excluding resumes
-  normal syncing.
+  normal syncing, and deleting an excluded item locally is safe too:
+  re-including it re-downloads the cloud copy instead of trashing it.
 - **Start at login** (tray-only mode), single-instance lock, browser-based
   login (session stored in your system keyring by the CLI)
 - **Account dashboard** in the sync window: signed-in account, plan,
