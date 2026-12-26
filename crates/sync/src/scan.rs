@@ -36,9 +36,11 @@ fn is_pdw_tmp_sibling(name: &str) -> bool {
 }
 
 /// True for editor swap/lock/backup files (Kate's `.name.kate-swp`, vim
-/// `.swp`/`.swo`, `~` backups, emacs `.#` locks and `#...#` autosaves,
-/// glib atomic-write streams). They exist only while a file is being
-/// edited: syncing them churns the cloud and wakes a pass on every
+/// `.swp`/`.swo`, LibreOffice's `.~lock.name#`, `~` backups, emacs `.#`
+/// locks and `#...#` autosaves, glib atomic-write streams) and other
+/// in-progress temporaries (partial browser downloads, `.fuse_hidden`
+/// and `.nfs` leftovers). They exist only while a file is being edited
+/// or written: syncing them churns the cloud and wakes a pass on every
 /// keystroke. The real file's save is the event worth syncing.
 #[doc(hidden)]
 pub fn is_editor_temp(name: &str) -> bool {
@@ -47,8 +49,14 @@ pub fn is_editor_temp(name: &str) -> bool {
         || name.ends_with(".swo")
         || name.ends_with('~')
         || name.starts_with(".#")
+        || name.starts_with(".~lock.")
         || (name.starts_with('#') && name.ends_with('#') && name.len() > 1)
         || name.starts_with(".goutputstream-")
+        || name.starts_with(".fuse_hidden")
+        || name.starts_with(".nfs")
+        || name.ends_with(".part")
+        || name.ends_with(".crdownload")
+        || name.ends_with(".download")
 }
 
 fn scan_error(path: &Path, e: std::io::Error) -> std::io::Error {

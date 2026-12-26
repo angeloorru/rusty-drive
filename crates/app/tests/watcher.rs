@@ -22,7 +22,6 @@ fn relevant_events_accepted() {
         EventKind::Modify(ModifyKind::Name(RenameMode::To)),
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
         EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
-        EventKind::Access(AccessKind::Close(AccessMode::Write)),
     ];
     for kind in accepted {
         assert!(is_relevant_event(&Event::new(kind)), "must accept {kind:?}");
@@ -39,6 +38,9 @@ fn read_access_events_rejected() {
         EventKind::Access(AccessKind::Open(AccessMode::Execute)),
         EventKind::Access(AccessKind::Read),
         EventKind::Access(AccessKind::Close(AccessMode::Read)),
+        // Opening a document with write access and closing it without a
+        // change (LibreOffice) must not wake a pass.
+        EventKind::Access(AccessKind::Close(AccessMode::Write)),
         EventKind::Access(AccessKind::Any),
         EventKind::Any,
         EventKind::Other,
@@ -148,7 +150,8 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
     // A pure swap-file event (every keystroke while editing) must not
     // wake a pass.
     for name in [".a.txt.kate-swp", ".a.txt.swp", "a.txt~", ".#a.txt",
-                 "#a.txt#", ".goutputstream-XXXXXX"] {
+                 "#a.txt#", ".goutputstream-XXXXXX", ".~lock.a.odt#",
+                 "video.mp4.part", "big.zip.crdownload", ".fuse_hidden001"] {
         let mut ev = Event::new(EventKind::Create(CreateKind::File));
         ev.paths.push(PathBuf::from("/root/docs").join(name));
         assert!(
@@ -156,8 +159,8 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
             "editor temp must not wake a pass: {name}"
         );
     }
-    // The real file's save (close-write) is relevant.
-    let mut ev = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)));
+    // The real file's save (a data write) is relevant.
+    let mut ev = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
     ev.paths.push(PathBuf::from("/root/docs/a.txt"));
     assert!(is_relevant_event(&ev), "the actual save must wake a pass");
 

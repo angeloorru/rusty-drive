@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind};
 
 /// Quiet period after the last relevant event before one sync hint is
@@ -15,11 +14,14 @@ pub const QUIET_PERIOD: Duration = Duration::from_millis(500);
 /// True when a raw notify event can mean a local change worth syncing.
 ///
 /// Accepted: Create / Remove / Modify (data, name/rename, metadata, mtime
-/// changes drive the planner) and Access(Close(Write)) (a writer finished
-/// a file). Dropped: read-side access (Open/Read/Close(Read)), `scan_local`
-/// opens every directory, which inotify reports as Access(Open); treating
-/// those as changes makes every pass re-trigger itself. A Flag::Rescan
-/// (events were lost) is always relevant.
+/// changes drive the planner). Dropped: read-side access (Open/Read/
+/// Close(Read)), `scan_local` opens every directory, which inotify
+/// reports as Access(Open); treating those as changes makes every pass
+/// re-trigger itself. Access(Close(Write)) is also dropped: editors like
+/// LibreOffice open documents with write access even when nothing is
+/// written, so closing an unmodified file fires it, while every actual
+/// write already fires Modify (and new/atomic saves fire Create or
+/// Rename). A Flag::Rescan (events were lost) is always relevant.
 ///
 /// Editor swap/lock files (`.name.kate-swp` and friends) are dropped
 /// unless the event also touches a real path: they change on every
@@ -39,10 +41,7 @@ pub fn is_relevant_event(event: &Event) -> bool {
     }
     matches!(
         event.kind,
-        EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(_)
-            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
     )
 }
 
