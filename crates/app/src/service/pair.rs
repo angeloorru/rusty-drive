@@ -152,22 +152,18 @@ impl Service {
         // paused state before ever running a pass.
         let start_paused = self.settings.paused;
         let mut state = self.sync.clone();
-        state.status = if start_paused {
-            SyncStatus::Paused
+        if start_paused {
+            // Status, detail, phase, and flag together, as one state.
+            state.apply_user_pause(true);
         } else {
-            SyncStatus::Running
-        };
+            state.status = SyncStatus::Running;
+            state.last_result = None;
+        }
         state.phase = None;
         state.local_root = Some(local_key);
         state.remote_root = Some(remote_key);
-        state.last_result = if start_paused {
-            Some(crate::uistate::PAUSED_DETAIL.into())
-        } else {
-            None
-        };
         state.settled = false;
         state.emptied = false;
-        state.user_paused = start_paused;
         state.excluded = excluded;
         self.sync = state;
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

@@ -147,6 +147,23 @@ pub struct ExclusionPickerUi {
     pub save_gen: u64,
 }
 
+impl SyncState {
+    /// Mark the state as user-paused (or clear the flag). Pausing always
+    /// reads as a clean "Paused" state: the phase, settled flag, and
+    /// last-result detail are reset together so the status line, tooltip,
+    /// and tray icon agree. Clearing the flag leaves the rest alone; the
+    /// loop's next update reports what sync is actually doing.
+    pub fn apply_user_pause(&mut self, paused: bool) {
+        self.user_paused = paused;
+        if paused {
+            self.status = SyncStatus::Paused;
+            self.phase = None;
+            self.settled = false;
+            self.last_result = Some(PAUSED_DETAIL.into());
+        }
+    }
+}
+
 /// Tray status for the current UI state. `None` means "leave the tray as
 /// it is" (a pure scan pass that has not changed anything yet).
 pub fn tray_status(state: &UiState) -> Option<TrayStatus> {

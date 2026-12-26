@@ -267,13 +267,7 @@ impl Service {
             return;
         }
         self.settings = new_settings;
-        self.sync.user_paused = paused;
-        if paused {
-            self.sync.status = SyncStatus::Paused;
-            self.sync.phase = None;
-            self.sync.settled = false;
-            self.sync.last_result = Some(crate::uistate::PAUSED_DETAIL.into());
-        }
+        self.sync.apply_user_pause(paused);
         self.publish_current();
         if let Some(hints) = &self.sync_hints {
             let _ = hints.send(if paused { Hint::Pause } else { Hint::Resume });

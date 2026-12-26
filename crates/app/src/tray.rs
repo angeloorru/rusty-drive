@@ -170,17 +170,19 @@ fn standard(label: &str, f: fn(&mut TrayState)) -> MenuItem<TrayState> {
     .into()
 }
 
-/// Update message for the background tray thread.
+/// One tray presentation update, queued to the background tray thread.
+/// Grouped as a struct so callers cannot swap the boolean flags.
 #[derive(Debug)]
-struct TrayMsg {
+pub struct TrayUpdate {
     /// Status change (None = status unchanged).
-    status: Option<TrayStatus>,
-    tooltip: String,
-    dark: bool,
+    pub status: Option<TrayStatus>,
+    pub tooltip: String,
+    /// Dark color scheme (selects the dark icon variants).
+    pub dark: bool,
     /// The user paused sync (menu label + "Sync now" disabled).
-    paused: bool,
+    pub paused: bool,
     /// A sync pair is configured (show the pause/resume item).
-    sync_active: bool,
+    pub sync_active: bool,
 }
 
 /// How long [`spawn`] waits to learn whether the tray service started.
@@ -192,32 +194,18 @@ const TRAY_STARTUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// queued to the background tray thread and never block the Qt thread.
 #[derive(Clone)]
 pub struct TrayHandle {
-    tx: Option<Sender<TrayMsg>>,
+    tx: Option<Sender<TrayUpdate>>,
     /// False when the StatusNotifierItem service could not start (no
     /// session bus or no SNI watcher); callers keep the window visible.
     pub available: bool,
 }
 
 impl TrayHandle {
-    /// Apply a status change (None = status unchanged) and tooltip, plus
-    /// the dark flag for the dark icon variants and the pause menu state.
-    /// No-op when the DBus service could not start.
-    pub fn update(
-        &self,
-        status: Option<TrayStatus>,
-        tooltip: String,
-        dark: bool,
-        paused: bool,
-        sync_active: bool,
-    ) {
+    /// Queue a presentation update (status, tooltip, dark flag, pause
+    /// menu state). No-op when the DBus service could not start.
+    pub fn update(&self, update: TrayUpdate) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(TrayMsg {
-                status,
-                tooltip,
-                dark,
-                paused,
-                sync_active,
-            });
+            let _ = tx.send(update);
         }
     }
 
@@ -233,7 +221,7 @@ impl TrayHandle {
 /// missing session bus or SNI watcher logs a warning and yields an
 /// unavailable no-op handle.
 pub fn spawn() -> TrayHandle {
-    let (tx, rx) = unbounded::<TrayMsg>();
+    let (tx, rx) = unbounded::<TrayUpdate>();
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<bool>(1);
     let spawned = std::thread::Builder::new()
         .name("rd-tray".into())
@@ -252,22 +240,15 @@ pub fn spawn() -> TrayHandle {
             match result {
                 Ok(handle) => {
                     let _ = ready_tx.send(true);
-                    while let Ok(TrayMsg {
-                        status,
-                        tooltip,
-                        dark,
-                        paused,
-                        sync_active,
-                    }) = rx.recv()
-                    {
+                    while let Ok(update) = rx.recv() {
                         handle.update(|t| {
-                            if let Some(s) = status {
+                            if let Some(s) = update.status {
                                 t.status = s;
                             }
-                            t.tooltip = tooltip;
-                            t.dark = dark;
-                            t.paused = paused;
-                            t.sync_active = sync_active;
+                            t.tooltip = update.tooltip;
+                            t.dark = update.dark;
+                            t.paused = update.paused;
+                            t.sync_active = update.sync_active;
                         });
                     }
                 }

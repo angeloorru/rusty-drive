@@ -85,6 +85,16 @@ impl SyncUpdate {
         self
     }
 
+    /// The paused report the loop sends when it processes a pause hint.
+    #[doc(hidden)]
+    pub fn user_paused() -> Self {
+        Self::new(
+            SyncStatus::Paused,
+            crate::uistate::PAUSED_DETAIL,
+            false,
+        )
+    }
+
     pub(super) fn with_cli_missing(mut self, cli_missing: bool) -> Self {
         self.cli_missing = cli_missing;
         self
@@ -302,32 +312,10 @@ fn send_update(updates: &mpsc::UnboundedSender<Internal>, generation: u64, updat
     let _ = updates.send(Internal::Sync(update.with_gen(generation)));
 }
 
-/// Apply a hint's side effect on the engine before the next pass. The
-/// user-pause hints ([`Hint::Pause`] / [`Hint::Resume`]) are handled by
-/// [`process_hint`] before a hint reaches this function.
-fn apply_hint(engine: &mut Engine<Arc<SubprocessCli>>, hint: Hint) {
-    match hint {
-        Hint::Sync => {}
-        Hint::RestoreFromCloud => {
-            debug!("sync: restoring from cloud (resetting baseline)");
-            if let Err(e) = engine.db.clear() {
-                warn!(error = %e, "sync: cannot clear baseline for restore");
-            }
-        }
-        Hint::ConfirmLocalDeletion => {
-            debug!("sync: local deletion confirmed by user");
-            engine.allow_local_emptied_deletions();
-        }
-        Hint::Pause | Hint::Resume => {
-            // Unreachable: `process_hint` consumes these first.
-        }
-    }
-}
-
-/// Apply one queued hint with the user-pause state; returns true when a
-/// pass should run right away. While user-paused only [`Hint::Resume`] is
-/// meaningful: watcher and manual sync hints are ignored. The
-/// paused/resumed transitions report themselves to the UI here, so the
+/// Apply one queued hint, honoring the user-pause state; returns true
+/// when a pass should run right away. While user-paused only
+/// [`Hint::Resume`] is meaningful: watcher and manual sync hints are
+/// ignored. The paused transition reports itself to the UI here, so the
 /// tray flips to the paused icon the moment the loop sees the hint.
 fn process_hint(
     engine: &mut Engine<Arc<SubprocessCli>>,
@@ -337,23 +325,33 @@ fn process_hint(
     generation: u64,
 ) -> bool {
     if *user_paused {
-        if hint == Hint::Resume {
-            *user_paused = false;
-            return true;
+        if hint != Hint::Resume {
+            return false;
         }
-        return false;
+        *user_paused = false;
+        return true;
     }
-    if hint == Hint::Pause {
-        *user_paused = true;
-        send_update(
-            updates,
-            generation,
-            SyncUpdate::new(SyncStatus::Paused, crate::uistate::PAUSED_DETAIL, false),
-        );
-        return false;
+    match hint {
+        Hint::Pause => {
+            *user_paused = true;
+            send_update(updates, generation, SyncUpdate::user_paused());
+            false
+        }
+        // A duplicate resume while already running is a harmless pass.
+        Hint::Resume | Hint::Sync => true,
+        Hint::RestoreFromCloud => {
+            debug!("sync: restoring from cloud (resetting baseline)");
+            if let Err(e) = engine.db.clear() {
+                warn!(error = %e, "sync: cannot clear baseline for restore");
+            }
+            true
+        }
+        Hint::ConfirmLocalDeletion => {
+            debug!("sync: local deletion confirmed by user");
+            engine.allow_local_emptied_deletions();
+            true
+        }
     }
-    apply_hint(engine, hint);
-    true
 }
 
 /// Sleep for `delay`, or forever when `None` (paused loop waiting for a
@@ -648,6 +646,9 @@ pub async fn sync_loop(
                 hint_wake = true;
             }
         }
+        // The batch is ordered: a pause anywhere in it cancels the pass
+        // (even after an earlier wake request), a resume after it
+        // re-arms the pass (process_hint returned true).
         if user_paused {
             hint_wake = false;
         }

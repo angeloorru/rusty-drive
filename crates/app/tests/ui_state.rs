@@ -233,6 +233,31 @@ fn tray_status_maps_sync_state() {
 }
 
 #[test]
+fn apply_user_pause_sets_and_clears_the_paused_state() {
+    let mut sync = SyncState {
+        status: SyncStatus::Syncing,
+        phase: Some(SyncPhase::Apply),
+        settled: true,
+        last_result: Some("Applying… 3 operations so far".into()),
+        ..Default::default()
+    };
+    // Pausing replaces the in-flight state with a clean "Paused".
+    sync.apply_user_pause(true);
+    assert!(sync.user_paused);
+    assert_eq!(sync.status, SyncStatus::Paused);
+    assert_eq!(sync.phase, None);
+    assert!(!sync.settled);
+    assert_eq!(sync.last_result.as_deref(), Some("Paused"));
+
+    // Clearing the flag leaves the rest alone: the loop's next update
+    // reports what sync is actually doing.
+    sync.apply_user_pause(false);
+    assert!(!sync.user_paused);
+    assert_eq!(sync.status, SyncStatus::Paused);
+    assert_eq!(sync.last_result.as_deref(), Some("Paused"));
+}
+
+#[test]
 fn paused_and_new_fields_serialize_and_deserialize_defaults() {
     let state = UiState {
         sync: Some(SyncState {

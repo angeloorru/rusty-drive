@@ -204,13 +204,13 @@ fn spawn_and_update_best_effort() {
     // unavailable. Both paths must terminate promptly.
     let handle = spawn();
     if handle.available {
-        handle.update(
-            Some(rusty_drive::uistate::TrayStatus::Synchronized),
-            "up to date".into(),
-            false,
-            false,
-            true,
-        );
+        handle.update(TrayUpdate {
+            status: Some(rusty_drive::uistate::TrayStatus::Synchronized),
+            tooltip: "up to date".into(),
+            dark: false,
+            paused: false,
+            sync_active: true,
+        });
         handle.notify_error("test error");
     }
     drop(handle);
