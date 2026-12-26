@@ -30,6 +30,10 @@ pub enum TrayEvent {
     SyncNow,
     OpenFolder,
     ShowWindow,
+    /// User paused sync from the tray menu.
+    Pause,
+    /// User resumed a paused sync from the tray menu.
+    Resume,
     Quit,
 }
 
@@ -60,6 +64,13 @@ pub struct TrayState {
     #[doc(hidden)]
     pub tooltip: String,
     dark: bool,
+    /// The user paused sync: the menu offers "Resume sync" and "Sync now"
+    /// is disabled.
+    #[doc(hidden)]
+    pub paused: bool,
+    /// A sync pair is configured: show the pause/resume item.
+    #[doc(hidden)]
+    pub sync_active: bool,
 }
 
 impl Default for TrayState {
@@ -70,6 +81,8 @@ impl Default for TrayState {
             status: TrayStatus::Inactive,
             tooltip: "Rusty Drive".into(),
             dark: false,
+            paused: false,
+            sync_active: false,
         }
     }
 }
@@ -103,13 +116,43 @@ impl ksni::Tray for TrayState {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut items = vec![
             standard("Show window", |_| push_event(TrayEvent::ShowWindow)),
             standard("Open synced folder", |_| push_event(TrayEvent::OpenFolder)),
-            standard("Sync now", |_| push_event(TrayEvent::SyncNow)),
-            MenuItem::Separator,
-            standard("Quit", |_| push_event(TrayEvent::Quit)),
-        ]
+            StandardItem {
+                label: "Sync now".into(),
+                // While paused the loop ignores sync hints: gray it out.
+                enabled: !self.paused,
+                activate: Box::new(|_| push_event(TrayEvent::SyncNow)),
+                ..Default::default()
+            }
+            .into(),
+        ];
+        if self.sync_active {
+            let paused = self.paused;
+            items.push(
+                StandardItem {
+                    label: if paused {
+                        "Resume sync".into()
+                    } else {
+                        "Pause sync".into()
+                    },
+                    enabled: true,
+                    activate: Box::new(move |_| {
+                        push_event(if paused {
+                            TrayEvent::Resume
+                        } else {
+                            TrayEvent::Pause
+                        })
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        items.push(MenuItem::Separator);
+        items.push(standard("Quit", |_| push_event(TrayEvent::Quit)));
+        items
     }
 
     /// Left click: same behavior as the old QSystemTrayIcon::Trigger.
@@ -127,13 +170,19 @@ fn standard(label: &str, f: fn(&mut TrayState)) -> MenuItem<TrayState> {
     .into()
 }
 
-/// Update message for the background tray thread.
+/// One tray presentation update, queued to the background tray thread.
+/// Grouped as a struct so callers cannot swap the boolean flags.
 #[derive(Debug)]
-struct TrayMsg {
+pub struct TrayUpdate {
     /// Status change (None = status unchanged).
-    status: Option<TrayStatus>,
-    tooltip: String,
-    dark: bool,
+    pub status: Option<TrayStatus>,
+    pub tooltip: String,
+    /// Dark color scheme (selects the dark icon variants).
+    pub dark: bool,
+    /// The user paused sync (menu label + "Sync now" disabled).
+    pub paused: bool,
+    /// A sync pair is configured (show the pause/resume item).
+    pub sync_active: bool,
 }
 
 /// How long [`spawn`] waits to learn whether the tray service started.
@@ -145,23 +194,18 @@ const TRAY_STARTUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// queued to the background tray thread and never block the Qt thread.
 #[derive(Clone)]
 pub struct TrayHandle {
-    tx: Option<Sender<TrayMsg>>,
+    tx: Option<Sender<TrayUpdate>>,
     /// False when the StatusNotifierItem service could not start (no
     /// session bus or no SNI watcher); callers keep the window visible.
     pub available: bool,
 }
 
 impl TrayHandle {
-    /// Apply a status change (None = status unchanged) and tooltip, plus
-    /// the dark flag for the dark icon variants. No-op when the DBus
-    /// service could not start.
-    pub fn update(&self, status: Option<TrayStatus>, tooltip: String, dark: bool) {
+    /// Queue a presentation update (status, tooltip, dark flag, pause
+    /// menu state). No-op when the DBus service could not start.
+    pub fn update(&self, update: TrayUpdate) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(TrayMsg {
-                status,
-                tooltip,
-                dark,
-            });
+            let _ = tx.send(update);
         }
     }
 
@@ -177,7 +221,7 @@ impl TrayHandle {
 /// missing session bus or SNI watcher logs a warning and yields an
 /// unavailable no-op handle.
 pub fn spawn() -> TrayHandle {
-    let (tx, rx) = unbounded::<TrayMsg>();
+    let (tx, rx) = unbounded::<TrayUpdate>();
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<bool>(1);
     let spawned = std::thread::Builder::new()
         .name("rd-tray".into())
@@ -196,18 +240,15 @@ pub fn spawn() -> TrayHandle {
             match result {
                 Ok(handle) => {
                     let _ = ready_tx.send(true);
-                    while let Ok(TrayMsg {
-                        status,
-                        tooltip,
-                        dark,
-                    }) = rx.recv()
-                    {
+                    while let Ok(update) = rx.recv() {
                         handle.update(|t| {
-                            if let Some(s) = status {
+                            if let Some(s) = update.status {
                                 t.status = s;
                             }
-                            t.tooltip = tooltip;
-                            t.dark = dark;
+                            t.tooltip = update.tooltip;
+                            t.dark = update.dark;
+                            t.paused = update.paused;
+                            t.sync_active = update.sync_active;
                         });
                     }
                 }
@@ -231,19 +272,17 @@ pub fn spawn() -> TrayHandle {
     }
 }
 
-/// Build the tray tooltip from UI state (same content as the old C++
-/// bridge).
+/// Build the tray tooltip from UI state: the app name with its version,
+/// then one status line (the last pass result, or a plain sync state).
 pub fn tooltip(state: &UiState) -> String {
-    let mut tooltip = String::from("Rusty Drive");
-    if let Some(s) = &state.sync {
-        if let (Some(local), Some(remote)) = (&s.local_root, &s.remote_root) {
-            tooltip = format!("Rusty Drive\n{local} ⇄ {remote}");
-        }
-        if let Some(detail) = &s.last_result {
-            tooltip = format!("{tooltip}\n{detail}");
-        }
-    } else {
-        tooltip.push_str("\nNot signed in");
+    let mut tooltip = format!("Rusty Drive {}", env!("CARGO_PKG_VERSION"));
+    match &state.sync {
+        Some(s) => match &s.last_result {
+            Some(detail) => tooltip = format!("{tooltip}\n{detail}"),
+            // Pair just configured: the first pass has not reported yet.
+            None => tooltip.push_str("\nSyncing"),
+        },
+        None => tooltip.push_str("\nNot signed in"),
     }
     tooltip
 }

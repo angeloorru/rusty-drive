@@ -395,6 +395,7 @@ async fn initialize_reaches_drive_with_mock_cli() {
     let env = base_env(&temp);
     // A configured pair: initialize() starts the sync loop on success.
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: Some(temp.path().join("root").display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -585,6 +586,7 @@ async fn begin_login_and_login_task_reach_drive() {
     let local = temp.path().join("root");
     std::fs::create_dir_all(&local).unwrap();
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -1532,6 +1534,80 @@ async fn recovery_commands_forward_hints_and_clear_emptied() {
 }
 
 #[tokio::test]
+async fn pause_and_resume_commands_persist_and_forward_hints() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, evt_rx, _internal_rx) = service_with_internal(&env);
+    service.sync.status = SyncStatus::Running;
+    service.sync.local_root = Some(temp.path().display().to_string());
+    service.sync.remote_root = Some("/my-files".into());
+
+    let (hint_tx, mut hint_rx) = mpsc::unbounded_channel::<Hint>();
+    service.sync_hints = Some(hint_tx);
+    service.state.sync = Some(service.sync.clone());
+
+    // Pause: state published optimistically, hint forwarded, persisted.
+    assert!(service.handle(Command::Pause).await);
+    assert_eq!(hint_rx.try_recv().unwrap(), Hint::Pause);
+    assert!(service.sync.user_paused);
+    assert_eq!(service.sync.status, SyncStatus::Paused);
+    assert_eq!(service.sync.last_result.as_deref(), Some("Paused"));
+    assert!(service.settings.paused, "pause is saved in the settings");
+    let state = last_state(&evt_rx);
+    assert!(state.sync.as_ref().unwrap().user_paused);
+    assert_eq!(state.sync.as_ref().unwrap().status, SyncStatus::Paused);
+
+    // Resume: hint forwarded, persisted, flag cleared.
+    assert!(service.handle(Command::Resume).await);
+    assert_eq!(hint_rx.try_recv().unwrap(), Hint::Resume);
+    assert!(!service.sync.user_paused);
+    assert!(!service.settings.paused, "resume clears the saved pause");
+}
+
+#[tokio::test]
+async fn pause_is_ignored_without_a_configured_pair() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    // Default service: no pair, status Unconfigured.
+    assert!(service.handle(Command::Pause).await);
+    assert!(!service.sync.user_paused);
+    assert_eq!(service.sync.status, SyncStatus::Unconfigured);
+    assert!(!service.settings.paused);
+}
+
+#[tokio::test]
+async fn stale_updates_are_dropped_while_user_paused() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.sync.status = SyncStatus::Paused;
+    service.sync.user_paused = true;
+
+    // A pass outcome (or progress report) that predates the Pause hint
+    // must not overwrite the paused state...
+    service
+        .apply_sync_update(SyncUpdate::new(
+            SyncStatus::Running,
+            "Applied 3 operations",
+            true,
+        ))
+        .await;
+    assert_eq!(service.sync.status, SyncStatus::Paused);
+    assert_eq!(service.sync.last_result, None);
+
+    // ...while the loop's own paused report passes through.
+    service
+        .apply_sync_update(SyncUpdate::new(SyncStatus::Paused, "Paused", false))
+        .await;
+    assert_eq!(service.sync.status, SyncStatus::Paused);
+    assert_eq!(service.sync.last_result.as_deref(), Some("Paused"));
+}
+
+#[tokio::test]
 async fn missing_local_root_pauses_and_recreating_it_resumes() {
     let _lock = ENV_LOCK.lock().await;
     let temp = tempfile::tempdir().unwrap();
@@ -2007,6 +2083,91 @@ async fn handle_set_pair_starts_the_sync_loop() {
 }
 
 #[tokio::test]
+async fn set_pair_clears_a_persisted_pause() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, _evt_rx, _internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.settings.paused = true;
+
+    // (Re)configuring the pair consumes the pause: the new loop starts
+    // syncing and the saved settings no longer carry it.
+    assert!(
+        service
+            .handle(Command::SetPair {
+                local: local.display().to_string(),
+                remote: "/my-files".into(),
+            })
+            .await
+    );
+    assert!(service.sync_loop.is_some(), "sync loop started");
+    assert!(!service.sync.user_paused, "new pair starts unpaused");
+    assert_eq!(service.sync.status, SyncStatus::Running);
+    assert!(!service.settings.paused, "pause consumed by the re-pair");
+    assert!(!rusty_drive::settings::load().paused);
+    service.stop_sync_loop().await;
+}
+
+#[tokio::test]
+async fn start_sync_loop_begins_paused_when_persisted() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    let (mut service, _evt_rx, mut internal_rx) = service_with_internal(&env);
+    service.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    service.settings.paused = true;
+
+    // The restart path: initialize calls start_sync_loop directly with
+    // the persisted pause still set.
+    service
+        .start_sync_loop(
+            service.cli.clone().unwrap(),
+            &local.display().to_string(),
+            "/my-files",
+        )
+        .await;
+    assert!(service.sync.user_paused);
+    assert_eq!(service.sync.status, SyncStatus::Paused);
+    assert_eq!(service.sync.last_result.as_deref(), Some("Paused"));
+
+    // The loop itself reports paused and never starts a pass: no
+    // Syncing/Running update may arrive through the raw internal channel
+    // (bypassing the service-side stale-update filter).
+    let deadline = std::time::Instant::now() + Duration::from_millis(800);
+    let mut saw_paused_report = false;
+    while std::time::Instant::now() < deadline {
+        while let Ok(msg) = internal_rx.try_recv() {
+            if let Internal::Sync(u) = msg {
+                assert_ne!(
+                    u.status,
+                    SyncStatus::Syncing,
+                    "a pass started while starting paused"
+                );
+                assert_ne!(
+                    u.status,
+                    SyncStatus::Running,
+                    "a pass ran while starting paused"
+                );
+                if u.status == SyncStatus::Paused {
+                    saw_paused_report = true;
+                }
+            }
+        }
+        if saw_paused_report {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_paused_report, "loop never reported the paused state");
+    service.stop_sync_loop().await;
+}
+
+#[tokio::test]
 async fn set_pair_reports_unreachable_remote() {
     let _lock = ENV_LOCK.lock().await;
     let temp = tempfile::tempdir().unwrap();
@@ -2107,6 +2268,7 @@ async fn succeeded_login_without_cli_sets_error() {
     let env = base_env(&temp);
     let local = temp.path().join("root");
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -2277,6 +2439,7 @@ async fn cli_missing_update_relocates_to_new_binary() {
     let local = temp.path().join("root");
     std::fs::create_dir_all(&local).unwrap();
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: Some(local.display().to_string()),
         remote_root: Some("/my-files".into()),
@@ -2545,6 +2708,92 @@ async fn sync_loop_coalesces_queued_hints() {
     thread.join().unwrap();
 }
 
+#[tokio::test]
+async fn sync_loop_user_pause_stops_passes_and_resume_runs_again() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync);
+    let settled = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Running)
+        .expect("loop never settled");
+    assert_eq!(settled.generation, 1);
+
+    // Pause: the loop reports the paused state and stops passing.
+    let _ = hint_tx.send(Hint::Pause);
+    let paused = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Paused)
+        .expect("paused state never reported");
+    assert_eq!(paused.detail.as_deref(), Some("Paused"));
+    assert!(!paused.settled);
+
+    // Sync hints while paused must not run passes or publish updates
+    // (and the poll timer is suspended too).
+    while upd_rx.try_recv().is_ok() {}
+    let _ = hint_tx.send(Hint::Sync);
+    let _ = hint_tx.send(Hint::Sync);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        upd_rx.try_recv().is_err(),
+        "a pass ran (or an update slipped through) while user-paused"
+    );
+
+    // Resume: a pass starts right away and settles again.
+    let _ = hint_tx.send(Hint::Resume);
+    let syncing = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Syncing)
+        .expect("resume never started a pass");
+    assert_eq!(syncing.generation, 1);
+    let settled = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Running)
+        .expect("loop never settled after resume");
+    assert!(settled.settled);
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn sync_loop_pause_mid_pass_wins_over_the_pass_outcome() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = base_env(&temp);
+    let local = temp.path().join("root");
+    std::fs::create_dir_all(&local).unwrap();
+    // Enough local content for a pass with real work, so the outcome is
+    // an Applied update (not a trivial Idle).
+    for i in 0..20 {
+        std::fs::write(local.join(format!("f{i}.txt")), format!("content {i}")).unwrap();
+    }
+
+    let (hint_tx, shutdown_tx, mut upd_rx, thread) = spawn_loop(local.clone(), "/my-files");
+    let _ = hint_tx.send(Hint::Sync);
+    let started = collect_until(&mut upd_rx, |u| u.status == SyncStatus::Syncing)
+        .expect("pass never started");
+    assert_eq!(started.generation, 1);
+    // Pause while the pass is (likely) still applying: whatever the pass
+    // reports afterwards, the final update the loop publishes must be
+    // the paused state, never the pass outcome on top of the pause.
+    let _ = hint_tx.send(Hint::Pause);
+    let mut last = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        while let Ok(Internal::Sync(u)) = upd_rx.try_recv() {
+            last = Some(u);
+        }
+        if matches!(last.as_ref().map(|u| u.status), Some(SyncStatus::Paused)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        last.map(|u| u.status),
+        Some(SyncStatus::Paused),
+        "pause must supersede the pass outcome"
+    );
+    let _ = shutdown_tx.send(true);
+    thread.join().unwrap();
+}
+
 // ---- account dashboard updates ----
 
 fn account_info() -> rusty_drive::uistate::AccountUi {
@@ -2657,6 +2906,7 @@ async fn logout_clears_the_account_cache() {
     let env = base_env(&temp);
     // A persisted cache from a previous session.
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: None,
         remote_root: None,
@@ -2897,6 +3147,7 @@ async fn profile_image_is_stamped_on_every_publish_and_survives_logout() {
     let temp = tempfile::tempdir().unwrap();
     let env = base_env(&temp);
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: None,
         remote_root: None,
@@ -2949,6 +3200,7 @@ async fn account_update_keeps_profile_image() {
     let temp = tempfile::tempdir().unwrap();
     let env = base_env(&temp);
     rusty_drive::settings::save(&Settings {
+        paused: false,
         cli_path: None,
         local_root: None,
         remote_root: None,

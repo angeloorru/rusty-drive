@@ -17,11 +17,16 @@ Item {
     property string pendingLocalPath: ""
     property string pendingRemotePath: "/my-files"
     property bool changePanelVisible: false
-    // Problem states show the warning glyph instead of a green check.
-    property bool isProblem: root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused"
+    // Problem states show the warning glyph instead of a green check. A
+    // user-initiated pause is a deliberate state, not a problem: it gets
+    // the neutral pause glyph instead of the warning triangle.
+    property bool isUserPaused: root.sync.status === "paused" && !!root.sync.user_paused
+    property bool isProblem: !root.isUserPaused && (root.sync.status === "error" || root.sync.status === "offline" || root.sync.status === "warning" || root.sync.status === "paused")
     // One-word heading for the status card: problem states name the
     // problem, the rest follow the pass state.
     property string statusWord: {
+        if (root.isUserPaused)
+            return qsTr("Sync paused")
         if (root.isProblem) {
             switch (root.sync.status) {
             case "offline": return qsTr("Offline")
@@ -36,7 +41,7 @@ Item {
     // regular text color: a muted prefix ("Synchronized into:", or the
     // problem state for problem states) followed by the path itself.
     property string pathPrefix: {
-        if (root.isProblem)
+        if (root.isProblem || root.isUserPaused)
             return root.statusWord + ":"
         return root.sync.settled ? qsTr("Synchronized into:") : qsTr("Syncing into:")
     }
@@ -527,20 +532,24 @@ Item {
                             anchors.horizontalCenter: parent.horizontalCenter
                         }
                         Rectangle {
-                            visible: root.showCheck || root.isProblem
+                            visible: root.showCheck || root.isProblem || root.isUserPaused
                             width: 44
                             height: 44
                             radius: 22
                             anchors.horizontalCenter: parent.horizontalCenter
                             color: Qt.rgba(
-                                root.isProblem ? theme.error.r : theme.ok.r,
-                                root.isProblem ? theme.error.g : theme.ok.g,
-                                root.isProblem ? theme.error.b : theme.ok.b, 0.15)
+                                root.isProblem ? theme.error.r
+                                    : root.isUserPaused ? theme.muted.r : theme.ok.r,
+                                root.isProblem ? theme.error.g
+                                    : root.isUserPaused ? theme.muted.g : theme.ok.g,
+                                root.isProblem ? theme.error.b
+                                    : root.isUserPaused ? theme.muted.b : theme.ok.b, 0.15)
                             Text {
                                 anchors.centerIn: parent
-                                text: root.isProblem ? "⚠" : "✓"
+                                text: root.isProblem ? "⚠" : root.isUserPaused ? "⏸" : "✓"
                                 font.pixelSize: 24
-                                color: root.isProblem ? theme.error : theme.ok
+                                color: root.isProblem ? theme.error
+                                    : root.isUserPaused ? theme.muted : theme.ok
                             }
                         }
                         // Muted prefix + the folder path in the regular
@@ -592,9 +601,11 @@ Item {
                     }
 
                     // Local folder scanned empty: ask the user before deleting
-                    // anything in the cloud.
+                    // anything in the cloud. Hidden while the user has paused
+                    // sync (the loop ignores these hints until resumed).
                     Row {
                         visible: root.sync.status === "paused" && !!root.sync.emptied
+                                 && !root.sync.user_paused
                         width: parent.width
                         spacing: 8
                         ThemeButton {
@@ -607,6 +618,20 @@ Item {
                             width: (parent.width - parent.spacing) / 2
                             text: qsTr("I deleted everything")
                             onClicked: root.appController.confirmLocalDeletion()
+                        }
+                    }
+
+                    // User-initiated pause: a single resume action, mirroring
+                    // the tray menu's "Resume sync".
+                    Row {
+                        visible: root.isUserPaused
+                        width: parent.width
+                        spacing: 8
+                        ThemeButton {
+                            primary: true
+                            width: parent.width
+                            text: qsTr("Resume sync")
+                            onClicked: root.appController.resumeSync()
                         }
                     }
 
@@ -649,6 +674,9 @@ Item {
                             primary: true
                             width: (parent.width - parent.spacing) / 2
                             text: qsTr("Sync now")
+                            // While paused the loop ignores sync hints; the
+                            // resume button above is the way back.
+                            enabled: !root.sync.user_paused
                             onClicked: root.appController.syncNow()
                         }
                         ThemeButton {

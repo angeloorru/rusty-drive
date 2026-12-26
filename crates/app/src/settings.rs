@@ -25,6 +25,10 @@ pub struct Settings {
     pub local_root: Option<String>,
     /// Remote sync root (a Rusty Drive folder path, e.g. "/my-files").
     pub remote_root: Option<String>,
+    /// The user paused sync from the tray menu: the next sync loop starts
+    /// paused until they resume.
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default)]
     pub account_cache: Option<AccountCache>,
     /// Installed avatar extension ("png" or "jpg"); the path itself is

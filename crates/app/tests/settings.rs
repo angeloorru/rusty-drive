@@ -21,6 +21,7 @@ fn save_and_load_roundtrip() {
         cli_path: Some("/usr/bin/proton-drive".into()),
         local_root: Some("/home/user/drive".into()),
         remote_root: Some("/my-files".into()),
+        paused: true,
         account_cache: None,
         profile_image_ext: Some("png".into()),
     })
@@ -30,6 +31,7 @@ fn save_and_load_roundtrip() {
     assert_eq!(loaded.local_root.as_deref(), Some("/home/user/drive"));
     assert_eq!(loaded.remote_root.as_deref(), Some("/my-files"));
     assert_eq!(loaded.profile_image_ext.as_deref(), Some("png"));
+    assert!(loaded.paused, "pause flag round-trips");
 }
 
 #[test]
@@ -42,6 +44,7 @@ fn load_without_file_returns_defaults() {
     assert!(loaded.local_root.is_none());
     assert!(loaded.remote_root.is_none());
     assert!(loaded.profile_image_ext.is_none());
+    assert!(!loaded.paused);
 }
 
 #[test]
@@ -91,6 +94,10 @@ fn legacy_settings_without_profile_image_load_with_none() {
 
     let loaded = settings::load();
     assert!(loaded.profile_image_ext.is_none());
+    assert!(
+        !loaded.paused,
+        "legacy JSON defaults the pause flag to false"
+    );
 }
 
 #[test]

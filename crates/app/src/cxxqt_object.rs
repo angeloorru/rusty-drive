@@ -18,7 +18,7 @@ use cxx_qt::Threading;
 
 use crate::service::{self, Command, ServiceHandle};
 use crate::tray::{self, TrayEvent, TrayHandle};
-use crate::uistate::{TrayStatus, UiState};
+use crate::uistate::{SyncStatus, TrayStatus, UiState};
 
 /// How long the controller waits for the service's ShutdownComplete
 /// event before quitting anyway (the actor might be stuck or dead).
@@ -128,6 +128,18 @@ pub mod qobject {
         #[cxx_name = "confirmLocalDeletion"]
         fn confirm_local_deletion(self: Pin<&mut AppController>);
 
+        /// Pause sync from the drive screen (same action as the tray
+        /// menu's "Pause sync").
+        #[qinvokable]
+        #[cxx_name = "pauseSync"]
+        fn pause_sync(self: Pin<&mut AppController>);
+
+        /// Resume a user-paused sync from the drive screen (same action
+        /// as the tray menu's "Resume sync").
+        #[qinvokable]
+        #[cxx_name = "resumeSync"]
+        fn resume_sync(self: Pin<&mut AppController>);
+
         #[qinvokable]
         #[cxx_name = "openLocalFolder"]
         fn open_local_folder(self: Pin<&mut AppController>);
@@ -203,6 +215,12 @@ pub struct AppControllerRust {
     tray_tooltip: String,
     /// Last dark-scheme value applied to the tray.
     tray_dark: bool,
+    /// Last pause flag sent to the tray (part of the same change
+    /// detection: a pause-only change still reaches the menu).
+    tray_paused: bool,
+    /// Last sync-active flag sent to the tray (shows/hides the pause
+    /// menu item).
+    tray_sync_active: bool,
     /// Live dark-scheme flag, kept fresh by the portal signal watcher
     /// started with the tray; `poll_events` re-applies the tray icon
     /// whenever it changes.
@@ -245,6 +263,8 @@ impl Default for AppControllerRust {
             tray_status: None,
             tray_tooltip: String::new(),
             tray_dark: false,
+            tray_paused: false,
+            tray_sync_active: false,
             dark: Arc::new(AtomicBool::new(false)),
             start_minimized: std::env::var_os("RD_START_MINIMIZED").is_some(),
             quit_deadline: None,
@@ -325,21 +345,33 @@ impl qobject::AppController {
         // the one-shot read on transitions into a status with a dark
         // icon variant is only the fallback for sessions without the
         // portal signal path. Skip the update when nothing visible
-        // changed.
-        let (status_changed, dark) = {
+        // changed, including the pause menu flags.
+        let (status_changed, dark, paused, sync_active) = {
             let mut pin = self.as_mut();
             let mut this = pin.as_mut().rust_mut();
             let status_changed = this.tray_status != Some(status);
             let tooltip_changed = this.tray_tooltip != tooltip;
             let dark = this.dark.load(Ordering::Relaxed);
             let dark_changed = this.tray_dark != dark;
+            let paused = state.sync.as_ref().is_some_and(|s| s.user_paused);
+            let sync_active = state
+                .sync
+                .as_ref()
+                .is_some_and(|s| s.status != SyncStatus::Unconfigured);
+            let paused_changed = this.tray_paused != paused;
+            let sync_active_changed = this.tray_sync_active != sync_active;
             if status_changed && status.has_dark_variant() {
                 let cell = this.dark.clone();
                 std::thread::spawn(move || {
                     cell.store(tray::portal::read_dark(), Ordering::Relaxed);
                 });
             }
-            if !status_changed && !tooltip_changed && !dark_changed {
+            if !status_changed
+                && !tooltip_changed
+                && !dark_changed
+                && !paused_changed
+                && !sync_active_changed
+            {
                 return;
             }
             if status_changed {
@@ -347,12 +379,25 @@ impl qobject::AppController {
             }
             this.tray_tooltip = tooltip.clone();
             this.tray_dark = dark;
-            (status_changed, dark)
+            this.tray_paused = paused;
+            this.tray_sync_active = sync_active;
+            (status_changed, dark, paused, sync_active)
         };
         // The handle only queues the update to the tray's background
         // thread, so the Qt thread never waits on DBus here.
-        tray.update(status_changed.then_some(status), tooltip, dark);
-        if status_changed && matches!(status, TrayStatus::Error | TrayStatus::Paused) {
+        tray.update(tray::TrayUpdate {
+            status: status_changed.then_some(status),
+            tooltip,
+            dark,
+            paused,
+            sync_active,
+        });
+        // A transition into a problem state notifies; a user-initiated
+        // pause does not (the user just clicked the menu item).
+        if status_changed
+            && !(status == TrayStatus::Paused && paused)
+            && matches!(status, TrayStatus::Error | TrayStatus::Paused)
+        {
             if let Some(detail) = state.sync.as_ref().and_then(|s| s.last_result.as_deref()) {
                 tray.notify_error(detail);
             }
@@ -429,6 +474,12 @@ impl qobject::AppController {
                 TrayEvent::SyncNow => {
                     self.as_mut().rust_mut().service.send(Command::SyncNow);
                 }
+                TrayEvent::Pause => {
+                    self.as_mut().rust_mut().service.send(Command::Pause);
+                }
+                TrayEvent::Resume => {
+                    self.as_mut().rust_mut().service.send(Command::Resume);
+                }
                 TrayEvent::OpenFolder => {
                     if let Some(root) = local_root_of(&self.as_ref().rust().state) {
                         crate::opener::open_path(std::path::Path::new(&root));
@@ -451,6 +502,14 @@ impl qobject::AppController {
 
     pub fn logout(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().service.send(Command::Logout);
+    }
+
+    pub fn pause_sync(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::Pause);
+    }
+
+    pub fn resume_sync(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.send(Command::Resume);
     }
 
     pub fn sign_out(mut self: Pin<&mut Self>) {

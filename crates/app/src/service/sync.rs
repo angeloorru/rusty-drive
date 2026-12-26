@@ -28,6 +28,11 @@ pub enum Hint {
     RestoreFromCloud,
     /// Explicit user confirmation that the local deletion was intended.
     ConfirmLocalDeletion,
+    /// User paused sync from the tray menu: stop running passes until a
+    /// [`Hint::Resume`] arrives.
+    Pause,
+    /// User resumed sync: run a pass right away.
+    Resume,
 }
 
 /// Status update from the sync loop.
@@ -78,6 +83,12 @@ impl SyncUpdate {
     pub(super) fn with_emptied(mut self, emptied: bool) -> Self {
         self.emptied = emptied;
         self
+    }
+
+    /// The paused report the loop sends when it processes a pause hint.
+    #[doc(hidden)]
+    pub fn user_paused() -> Self {
+        Self::new(SyncStatus::Paused, crate::uistate::PAUSED_DETAIL, false)
     }
 
     pub(super) fn with_cli_missing(mut self, cli_missing: bool) -> Self {
@@ -297,19 +308,44 @@ fn send_update(updates: &mpsc::UnboundedSender<Internal>, generation: u64, updat
     let _ = updates.send(Internal::Sync(update.with_gen(generation)));
 }
 
-/// Apply a hint's side effect on the engine before the next pass.
-fn apply_hint(engine: &mut Engine<Arc<SubprocessCli>>, hint: Hint) {
+/// Apply one queued hint, honoring the user-pause state; returns true
+/// when a pass should run right away. While user-paused only
+/// [`Hint::Resume`] is meaningful: watcher and manual sync hints are
+/// ignored. The paused transition reports itself to the UI here, so the
+/// tray flips to the paused icon the moment the loop sees the hint.
+fn process_hint(
+    engine: &mut Engine<Arc<SubprocessCli>>,
+    hint: Hint,
+    user_paused: &mut bool,
+    updates: &mpsc::UnboundedSender<Internal>,
+    generation: u64,
+) -> bool {
+    if *user_paused {
+        if hint != Hint::Resume {
+            return false;
+        }
+        *user_paused = false;
+        return true;
+    }
     match hint {
-        Hint::Sync => {}
+        Hint::Pause => {
+            *user_paused = true;
+            send_update(updates, generation, SyncUpdate::user_paused());
+            false
+        }
+        // A duplicate resume while already running is a harmless pass.
+        Hint::Resume | Hint::Sync => true,
         Hint::RestoreFromCloud => {
             debug!("sync: restoring from cloud (resetting baseline)");
             if let Err(e) = engine.db.clear() {
                 warn!(error = %e, "sync: cannot clear baseline for restore");
             }
+            true
         }
         Hint::ConfirmLocalDeletion => {
             debug!("sync: local deletion confirmed by user");
             engine.allow_local_emptied_deletions();
+            true
         }
     }
 }
@@ -563,21 +599,27 @@ pub async fn sync_loop(
     // doubling up to 5 minutes. Watcher hints (debounced) and manual
     // "Sync now" reset the idle backoff and trigger instant passes;
     // offline failures retry on their own cadence; a missing local folder
-    // stops polling altogether until a hint arrives.
+    // stops polling altogether until a hint arrives. User pause makes the
+    // loop sleep with no timer at all: only a resume hint (or shutdown)
+    // wakes it.
     let mut next_delay: Option<Duration> = Some(ACTIVE_INTERVAL);
     let mut idle_delay = IDLE_INTERVAL;
+    let mut user_paused = false;
 
     loop {
         // Set by whichever select arm fires (the shutdown arm continues).
         let mut hint_wake;
         tokio::select! {
-            _ = sleep_opt(next_delay) => {
+            _ = sleep_opt(if user_paused { None } else { next_delay }) => {
                 hint_wake = false;
             }
             hint = hints.recv() => {
                 match hint {
                     Some(hint) => {
-                        apply_hint(&mut engine, hint);
+                        if !process_hint(&mut engine, hint, &mut user_paused, &updates, generation)
+                        {
+                            continue;
+                        }
                         hint_wake = true;
                     }
                     None => break,
@@ -592,10 +634,19 @@ pub async fn sync_loop(
         }
         // Coalesce hints queued while the last pass ran (manual clicks, or
         // a debounced watcher hint for the engine's own writes): whatever
-        // caused them is already on disk before the scan below starts.
+        // caused them is already on disk before the scan below starts. A
+        // pause clicked mid-pass lands here, before the pass below, so
+        // the paused state never flickers back to synchronizing.
         while let Ok(hint) = hints.try_recv() {
-            apply_hint(&mut engine, hint);
-            hint_wake = true;
+            if process_hint(&mut engine, hint, &mut user_paused, &updates, generation) {
+                hint_wake = true;
+            }
+        }
+        // The batch is ordered: a pause anywhere in it cancels the pass
+        // (even after an earlier wake request), a resume after it
+        // re-arms the pass (process_hint returned true).
+        if user_paused {
+            hint_wake = false;
         }
         if hint_wake {
             idle_delay = IDLE_INTERVAL;
