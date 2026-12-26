@@ -44,6 +44,70 @@ Popup {
         border.width: 1
     }
 
+    // One row of the listing: checkbox + name, folder drill-down, the
+    // covered-by-ancestor dimming, and the "N excluded" badge.
+    component PickerRow: Rectangle {
+        id: row
+        required property string rel
+        required property string name
+        required property bool isDir
+
+        // Covered by an excluded ancestor folder: shown checked and
+        // disabled, the folder's own entry already excludes it.
+        property bool covered: popup.isCovered(row.rel)
+        property bool coveredByAncestor: row.covered
+            && !popup.isExcluded(row.rel)
+        // Badge: how many exclusions live inside this folder.
+        property int excludedUnder: popup.excludedUnder(row.rel)
+
+        height: 34
+        radius: 6
+        opacity: row.coveredByAncestor ? 0.55 : 1
+        color: rowMouse.containsMouse ? popup.theme.hoverBg : "transparent"
+        MouseArea {
+            id: rowMouse
+            anchors.fill: parent
+            enabled: row.isDir
+            hoverEnabled: true
+            cursorShape: row.isDir ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: popup.openPath(row.rel)
+        }
+        Row {
+            anchors.fill: parent
+            anchors.leftMargin: 6
+            spacing: 8
+            ThemeCheckBox {
+                id: rowChk
+                theme: popup.theme
+                checked: row.covered
+                enabled: !row.coveredByAncestor
+                onClicked: popup.toggle(row.rel)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - rowChk.width - parent.spacing
+                spacing: 8
+                Label {
+                    width: parent.width - badge.width
+                           - (badge.visible ? parent.spacing : 0)
+                    elide: Text.ElideRight
+                    font.bold: row.isDir
+                    color: row.coveredByAncestor
+                        ? popup.theme.muted : popup.theme.text
+                    text: row.isDir ? row.name + "/" : row.name
+                }
+                Label {
+                    id: badge
+                    visible: row.isDir && row.excludedUnder > 0
+                    font.pixelSize: 11
+                    color: popup.theme.muted
+                    text: qsTr("%1 excluded").arg(row.excludedUnder)
+                }
+            }
+        }
+    }
+
     // Picker listing state from the service; empty object in smoke runs.
     property var picker: popup.appState.exclusion_picker || {}
     property var excluded: (popup.appState.sync
@@ -190,70 +254,11 @@ Popup {
 
                 Repeater {
                     model: popup.items
-                    delegate: Rectangle {
-                        id: row
-                        // Covered by an excluded ancestor folder: shown
-                        // checked and disabled, the folder's own entry
-                        // already excludes it.
-                        property bool covered: popup.isCovered(modelData.rel)
-                        property bool coveredByAncestor: row.covered
-                            && !popup.isExcluded(modelData.rel)
-                        // Badge: how many exclusions live inside this
-                        // folder (shown next to the folder name).
-                        property int excludedUnder: popup.excludedUnder(
-                            modelData.rel)
+                    delegate: PickerRow {
                         width: listCol.width
-                        height: 34
-                        radius: 6
-                        opacity: row.coveredByAncestor ? 0.55 : 1
-                        color: rowMouse.containsMouse ? popup.theme.hoverBg
-                                                       : "transparent"
-                        MouseArea {
-                            id: rowMouse
-                            anchors.fill: parent
-                            enabled: modelData.is_dir
-                            hoverEnabled: true
-                            cursorShape: modelData.is_dir
-                                ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: popup.openPath(modelData.rel)
-                        }
-                        Row {
-                            anchors.fill: parent
-                            anchors.leftMargin: 6
-                            spacing: 8
-                            ThemeCheckBox {
-                                id: rowChk
-                                theme: popup.theme
-                                checked: row.covered
-                                enabled: !row.coveredByAncestor
-                                onClicked: popup.toggle(modelData.rel)
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Row {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - rowChk.width - parent.spacing
-                                spacing: 8
-                                Label {
-                                    width: parent.width - badge.width
-                                           - (badge.visible ? parent.spacing : 0)
-                                    elide: Text.ElideRight
-                                    font.bold: modelData.is_dir
-                                    color: row.coveredByAncestor
-                                        ? popup.theme.muted : popup.theme.text
-                                    text: modelData.is_dir ? modelData.name + "/"
-                                                           : modelData.name
-                                }
-                                Label {
-                                    id: badge
-                                    visible: modelData.is_dir
-                                        && row.excludedUnder > 0
-                                    font.pixelSize: 11
-                                    color: popup.theme.muted
-                                    text: qsTr("%1 excluded")
-                                        .arg(row.excludedUnder)
-                                }
-                            }
-                        }
+                        rel: modelData.rel
+                        name: modelData.name
+                        isDir: modelData.is_dir
                     }
                 }
             }

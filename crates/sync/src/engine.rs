@@ -62,6 +62,43 @@ fn excluded_at(rel: &RelPath, exclusions: &HashSet<RelPath>) -> bool {
         || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
 }
 
+/// The un-exclusion survivor rule: drop baseline rows that were excluded
+/// in the previous pass and whose local side is now gone, plus
+/// locally-missing ancestor rows of a previous exclusion (their subtree
+/// re-downloads too; a recursive trash would wipe excluded and hidden
+/// descendants along with it). Dropping is idempotent, so a crashed pass
+/// cannot corrupt the transition.
+fn drop_reincluded_rows(
+    db: &mut StateDb,
+    baseline: &mut HashMap<RelPath, BaselineRow>,
+    previous: &HashSet<RelPath>,
+    local: &HashMap<RelPath, LocalStat>,
+    skipped: &HashSet<RelPath>,
+) -> crate::Result<()> {
+    if previous.is_empty() {
+        return Ok(());
+    }
+    let to_drop: Vec<RelPath> = baseline
+        .keys()
+        .filter(|rel| {
+            excluded_at(rel, previous)
+                || (!local.contains_key(*rel)
+                    && !locally_skipped(rel, skipped)
+                    && previous.iter().any(|e| {
+                        e.len() > rel.len() && &e[..rel.len()] == rel.as_slice()
+                    }))
+        })
+        .filter(|rel| !local.contains_key(*rel) && !locally_skipped(rel, skipped))
+        .cloned()
+        .collect();
+    for rel in to_drop {
+        debug!(rel = ?rel, "re-included and locally gone: dropping row, remote survives");
+        baseline.remove(&rel);
+        db.delete_row(&rel)?;
+    }
+    Ok(())
+}
+
 /// The rel path of the first planned op whose scope covers an excluded
 /// subtree, if any. Every op kind is checked on every path it touches:
 /// recursive moves and deletions would drag the excluded content along,
@@ -208,34 +245,13 @@ impl<C: DriveCli + Clone> Engine<C> {
         // excluded), the row is dropped: the remote copy is the survivor
         // and re-downloads, it must never be trashed. Dropping is
         // idempotent, so a crashed pass cannot corrupt the transition.
-        if !previous.is_empty() {
-            let to_drop: Vec<RelPath> = baseline
-                .keys()
-                .filter(|rel| {
-                    // The row itself (or one of its descendants) was
-                    // excluded before and is now visible again...
-                    excluded_at(rel, &previous)
-                        // ...or the row is a locally missing ancestor of a
-                        // previous exclusion: its subtree is re-downloaded
-                        // too (a recursive trash would wipe excluded and
-                        // hidden descendants along with it).
-                        || (!local.tree.contains_key(*rel)
-                            && !locally_skipped(rel, &local.skipped)
-                            && previous.iter().any(|e| {
-                                e.len() > rel.len() && &e[..rel.len()] == rel.as_slice()
-                            }))
-                })
-                .filter(|rel| {
-                    !local.tree.contains_key(*rel) && !locally_skipped(rel, &local.skipped)
-                })
-                .cloned()
-                .collect();
-            for rel in to_drop {
-                debug!(rel = ?rel, "re-included and locally gone: dropping row, remote survives");
-                baseline.remove(&rel);
-                self.db.delete_row(&rel)?;
-            }
-        }
+        drop_reincluded_rows(
+            &mut self.db,
+            &mut baseline,
+            &previous,
+            &local.tree,
+            &local.skipped,
+        )?;
 
         // Recovery guard: the local folder has no visible synced content
         // left (skipped entries may still exist: excluded subtrees, temp
