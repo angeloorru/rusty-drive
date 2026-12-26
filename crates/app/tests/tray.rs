@@ -150,30 +150,40 @@ fn ui(sync: Option<SyncState>) -> UiState {
     }
 }
 
+/// The tooltip's first line, built from the same compile-time constant
+/// the production code embeds, so a version bump in Cargo.toml never
+/// breaks these tests.
+fn tooltip_title() -> String {
+    format!("Rusty Drive {}", env!("CARGO_PKG_VERSION"))
+}
+
 #[test]
-fn tooltip_includes_pair_and_last_result() {
+fn tooltip_shows_version_and_last_result() {
     let state = ui(Some(sync_state(
         rusty_drive::uistate::SyncStatus::Running,
         Some("Applied 2 operations"),
     )));
     assert_eq!(
         tooltip(&state),
-        "Rusty Drive\n/home/test/Drive ⇄ /my-files\nApplied 2 operations"
+        format!("{}\nApplied 2 operations", tooltip_title())
     );
 }
 
 #[test]
-fn tooltip_without_detail_keeps_pair_only() {
+fn tooltip_without_detail_falls_back_to_syncing() {
     let state = ui(Some(sync_state(
         rusty_drive::uistate::SyncStatus::Running,
         None,
     )));
-    assert_eq!(tooltip(&state), "Rusty Drive\n/home/test/Drive ⇄ /my-files");
+    assert_eq!(tooltip(&state), format!("{}\nSyncing", tooltip_title()));
 }
 
 #[test]
 fn tooltip_without_sync_says_not_signed_in() {
-    assert_eq!(tooltip(&ui(None)), "Rusty Drive\nNot signed in");
+    assert_eq!(
+        tooltip(&ui(None)),
+        format!("{}\nNot signed in", tooltip_title())
+    );
 }
 
 #[test]
@@ -184,8 +194,8 @@ fn tooltip_splits_into_title_and_description() {
         Some("Up to date"),
     ))));
     let tip = tray.tool_tip();
-    assert_eq!(tip.title, "Rusty Drive");
-    assert!(tip.description.starts_with("/home/test/Drive ⇄ /my-files"));
+    assert_eq!(tip.title, tooltip_title());
+    assert_eq!(tip.description, "Up to date");
 }
 
 #[test]

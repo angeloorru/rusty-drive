@@ -272,19 +272,17 @@ pub fn spawn() -> TrayHandle {
     }
 }
 
-/// Build the tray tooltip from UI state (same content as the old C++
-/// bridge).
+/// Build the tray tooltip from UI state: the app name with its version,
+/// then one status line (the last pass result, or a plain sync state).
 pub fn tooltip(state: &UiState) -> String {
-    let mut tooltip = String::from("Rusty Drive");
-    if let Some(s) = &state.sync {
-        if let (Some(local), Some(remote)) = (&s.local_root, &s.remote_root) {
-            tooltip = format!("Rusty Drive\n{local} ⇄ {remote}");
-        }
-        if let Some(detail) = &s.last_result {
-            tooltip = format!("{tooltip}\n{detail}");
-        }
-    } else {
-        tooltip.push_str("\nNot signed in");
+    let mut tooltip = format!("Rusty Drive {}", env!("CARGO_PKG_VERSION"));
+    match &state.sync {
+        Some(s) => match &s.last_result {
+            Some(detail) => tooltip = format!("{tooltip}\n{detail}"),
+            // Pair just configured: the first pass has not reported yet.
+            None => tooltip.push_str("\nSyncing"),
+        },
+        None => tooltip.push_str("\nNot signed in"),
     }
     tooltip
 }
