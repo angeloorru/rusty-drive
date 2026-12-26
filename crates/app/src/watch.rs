@@ -20,9 +20,22 @@ pub const QUIET_PERIOD: Duration = Duration::from_millis(500);
 /// opens every directory, which inotify reports as Access(Open); treating
 /// those as changes makes every pass re-trigger itself. A Flag::Rescan
 /// (events were lost) is always relevant.
+///
+/// Editor swap/lock files (`.name.kate-swp` and friends) are dropped
+/// unless the event also touches a real path: they change on every
+/// keystroke while the user is editing, and a sync pass must wait for the
+/// actual save of the real file.
 pub fn is_relevant_event(event: &Event) -> bool {
     if event.need_rescan() {
         return true;
+    }
+    if !event.paths.is_empty()
+        && event
+            .paths
+            .iter()
+            .all(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(rusty_drive_sync::scan::is_editor_temp))
+    {
+        return false;
     }
     matches!(
         event.kind,

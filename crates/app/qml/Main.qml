@@ -128,6 +128,8 @@ ApplicationWindow {
             window.appState = window.smokeAccountState
             profilePopup.open()
             profilePopup.close()
+            selectiveSyncPopup.open()
+            selectiveSyncPopup.close()
             window.appState = {}
             console.log(window.smokeAllOk ? "views smoke OK" : "views smoke FAILED")
             Qt.exit(window.smokeAllOk ? 0 : 1)
@@ -204,9 +206,11 @@ ApplicationWindow {
     onCurrentScreenChanged: {
         // The profile popup belongs to the drive screen: signing out
         // (or any other screen switch) must not leave it floating over
-        // the next screen.
+        // the next screen. Same for the selective sync picker.
         if (window.currentScreen !== "drive" && profilePopup.opened)
             profilePopup.close()
+        if (window.currentScreen !== "drive" && selectiveSyncPopup.opened)
+            selectiveSyncPopup.close()
         setSourceByScreen()
     }
 
@@ -342,6 +346,7 @@ ApplicationWindow {
             appState: window.appState
             theme: window.theme
             onAccountRequested: profilePopup.open()
+            onSelectiveSyncRequested: selectiveSyncPopup.open()
         }
     }
 
@@ -374,6 +379,17 @@ ApplicationWindow {
         onRemoveProfileImageRequested: controller.removeProfileImage()
         onAutostartToggled: (value) => controller.setAutostart(value)
         onSignOutRequested: controller.signOut()
+    }
+
+    // Selective sync picker, opened by the radio option in the drive
+    // view's pair forms. Window scope for the same Qt 6.10 reason as
+    // ProfilePopup; it drives the controller itself.
+    SelectiveSyncPopup {
+        id: selectiveSyncPopup
+        theme: window.theme
+        controller: controller
+        appState: window.appState
+        driveScreenActive: window.currentScreen === "drive"
     }
 
 }

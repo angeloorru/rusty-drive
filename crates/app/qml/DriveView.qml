@@ -52,6 +52,9 @@ Item {
     // hangs open() for popups created inside Loader-loaded items), so
     // the popup is owned by the window and this view only signals.
     signal accountRequested()
+    // The selective sync radio was clicked: Main.qml opens the
+    // window-level exclusion picker (same popup-in-Loader reason).
+    signal selectiveSyncRequested()
     // Exposed for Main.qml to position the popup against: ids are not
     // reachable from outside the component.
     property alias avatarCircle: avatar
@@ -153,10 +156,10 @@ Item {
         }
     }
 
-    // Shared form for the setup and "Change…" panels. The remote side is a
-    // choice between the whole My Files drive (the cloud root) and one
-    // folder inside it; the whole-drive option is selected whenever the
-    // value is the root.
+    // Shared form for the setup and "Change…" panels. The remote side
+    // offers the whole My Files drive (the cloud root) plus the selective
+    // sync picker; the whole-drive option is selected whenever the value
+    // is the root.
     component SyncPairForm: Rectangle {
         id: form
         width: 540
@@ -278,12 +281,17 @@ Item {
                     }
                     RemoteOption {
                         width: parent.width
-                        selectable: false // selective sync is not available yet
-                        selected: form.remotePath !== "/my-files"
-                        title: qsTr("A folder inside My Files")
-                        subtitle: form.remotePath !== "/my-files"
-                            ? form.remotePath // legacy pair: show its value
-                            : qsTr("Selective sync is coming soon")
+                        // The trigger for the picker; its dot reflects
+                        // that selective sync is active.
+                        selected: root.sync.excluded
+                                  && root.sync.excluded.length > 0
+                        title: qsTr("Selective sync")
+                        subtitle: root.sync.excluded
+                                  && root.sync.excluded.length > 0
+                            ? qsTr("%1 folder(s) or file(s) excluded")
+                              .arg(root.sync.excluded.length)
+                            : qsTr("Choose folders and files to exclude")
+                        onClicked: root.selectiveSyncRequested()
                     }
                 }
             }

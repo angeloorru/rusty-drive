@@ -43,6 +43,7 @@ fn main() {
         "ThemeButton.qml",
         "ThemeCheckBox.qml",
         "ProfilePopup.qml",
+        "SelectiveSyncPopup.qml",
     ] {
         let qml = manifest_dir.join("qml").join(name);
         println!("cargo:rerun-if-changed={}", qml.display());
@@ -61,6 +62,7 @@ fn main() {
             "qml/ThemeButton.qml",
             "qml/ThemeCheckBox.qml",
             "qml/ProfilePopup.qml",
+            "qml/SelectiveSyncPopup.qml",
         ]));
 
     builder.files(["src/cxxqt_object.rs"]).build();

@@ -141,3 +141,35 @@ fn disconnected_channel_reports_closed() {
         "closed wins even with a pending event"
     );
 }
+
+#[test]
+fn editor_temp_events_rejected_but_real_saves_accepted() {
+    use std::path::PathBuf;
+    // A pure swap-file event (every keystroke while editing) must not
+    // wake a pass.
+    for name in [".a.txt.kate-swp", ".a.txt.swp", "a.txt~", ".#a.txt",
+                 "#a.txt#", ".goutputstream-XXXXXX"] {
+        let mut ev = Event::new(EventKind::Create(CreateKind::File));
+        ev.paths.push(PathBuf::from("/root/docs").join(name));
+        assert!(
+            !is_relevant_event(&ev),
+            "editor temp must not wake a pass: {name}"
+        );
+    }
+    // The real file's save (close-write) is relevant.
+    let mut ev = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt"));
+    assert!(is_relevant_event(&ev), "the actual save must wake a pass");
+
+    // An atomic save that renames the temp over the real file touches
+    // both paths: the real path makes the event relevant.
+    let mut ev = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)));
+    ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
+    ev.paths.push(PathBuf::from("/root/docs/a.txt"));
+    assert!(is_relevant_event(&ev), "a rename over the real file must wake a pass");
+
+    // A rescan flag stays relevant even for a temp-only path list.
+    let mut ev = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+    ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
+    assert!(is_relevant_event(&ev));
+}

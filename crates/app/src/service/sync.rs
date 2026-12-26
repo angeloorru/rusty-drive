@@ -241,6 +241,20 @@ pub fn pass_outcome(
             )
             .with_emptied(true),
         ),
+        // A move or deletion of a folder containing an excluded subtree
+        // was refused: applying it would move or delete the excluded
+        // content too. Pause and tell the user what to re-include.
+        Ok(Outcome::ExclusionAncestor { rel }) => (
+            Some(ACTIVE_INTERVAL),
+            SyncUpdate::new(
+                SyncStatus::Paused,
+                format!(
+                    "\"{}\" contains excluded folders or files: re-include them first",
+                    rel.join("/")
+                ),
+                false,
+            ),
+        ),
         Err(e) if e.is_offline() => {
             info!(error = %e, "sync: offline");
             (

@@ -78,7 +78,8 @@ fn same_local(a: &LocalStat, b: &LocalStat) -> bool {
     a.size == b.size && a.mtime_ms == b.mtime_ms
 }
 
-fn same_remote(a: &RemoteStat, b: &RemoteStat) -> bool {
+#[doc(hidden)]
+pub fn same_remote(a: &RemoteStat, b: &RemoteStat) -> bool {
     a.uid == b.uid && a.is_dir == b.is_dir && a.fingerprint == b.fingerprint
 }
 
@@ -129,7 +130,8 @@ pub fn classify(
 }
 
 /// Plaintext size encoded in a remote fingerprint ("<size>:<mtime>").
-fn remote_size(r: &RemoteStat) -> u64 {
+#[doc(hidden)]
+pub fn remote_size(r: &RemoteStat) -> u64 {
     r.fingerprint
         .split(':')
         .next()
@@ -142,7 +144,8 @@ fn remote_size(r: &RemoteStat) -> u64 {
 /// missing metadata), not real modification times; treating them as
 /// unparseable makes mtime comparisons fail open instead of reporting a
 /// spurious change.
-const MIN_PLAUSIBLE_MTIME_MS: i64 = 946_684_800_000;
+#[doc(hidden)]
+pub const MIN_PLAUSIBLE_MTIME_MS: i64 = 946_684_800_000;
 
 /// Compares local mtime (epoch millis) with the remote modification time
 /// (epoch millis or ISO-8601) at second granularity. Returns true when the

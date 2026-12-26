@@ -63,10 +63,31 @@ pub struct RemoteNode {
     pub claimed_size: Option<u64>,
     /// Raw timestamp exactly as emitted by the CLI (ISO-8601 string or epoch
     /// number). Stored as a string so baselines can compare exact values.
+    /// This is the server-side stamp and can trail the content's source
+    /// mtime by seconds or hours.
     pub modification_time: Option<String>,
+    /// The content's source mtime as claimed by the uploading client
+    /// (`activeRevision.claimedModificationTime`): the mtime the client
+    /// read from the file at upload. For the engine's own uploads this
+    /// equals the local file's mtime.
+    pub claimed_modification_time: Option<String>,
     pub media_type: Option<String>,
     pub is_shared: bool,
     pub trash_time: Option<String>,
+}
+
+impl RemoteNode {
+    /// True for Proton's cloud-native document types (Docs, Sheets, and
+    /// any future `application/vnd.proton.*` kind). They report
+    /// `type: "file"` but have no downloadable content: the CLI's
+    /// download produces nothing for them, so syncers must skip them
+    /// instead of planning transfers.
+    #[doc(hidden)]
+    pub fn is_proton_doc(&self) -> bool {
+        self.media_type
+            .as_deref()
+            .is_some_and(|m| m.starts_with("application/vnd.proton."))
+    }
 }
 
 /// Conflict strategy for individual files during upload.

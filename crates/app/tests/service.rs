@@ -816,6 +816,153 @@ async fn set_pair_starts_sync_and_rejects_bad_remote() {
 }
 
 #[tokio::test]
+async fn set_exclusions_validates_persists_and_publishes() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let env = base_env(&temp);
+
+    let (mut svc, evt_rx) = service(&env);
+    svc.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+
+    // Without a configured pair the save fails with a picker error.
+    assert!(svc
+        .handle(Command::SetExclusions {
+            paths: vec!["docs".into()]
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .exclusion_picker
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Start syncing first"),
+        "no pair must refuse the save: {state:?}"
+    );
+
+    let local = temp.path().join("root");
+    svc.set_pair(&local.display().to_string(), "/my-files").await;
+    svc.stop_sync_loop().await;
+    let _ = last_state(&evt_rx);
+
+    assert!(svc
+        .handle(Command::SetExclusions {
+            paths: vec!["docs/private".into(), "video.mp4".into()]
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    let sync = state.sync.expect("sync state published");
+    assert_eq!(
+        sync.excluded,
+        vec!["docs/private".to_string(), "video.mp4".to_string()],
+        "saved exclusions are published sorted"
+    );
+
+    // Persisted into the pair state db.
+    let local_key = std::fs::canonicalize(&local).unwrap().display().to_string();
+    let db = rusty_drive_sync::state::StateDb::open(
+        &rusty_drive::xdg::pair_dir(&local_key, "/my-files").join("state.db"),
+    )
+    .unwrap();
+    let saved = db.exclusions().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.contains(&vec!["docs".to_string(), "private".to_string()]));
+    assert!(saved.contains(&vec!["video.mp4".to_string()]));
+
+    // Invalid paths refuse with a picker error.
+    assert!(svc
+        .handle(Command::SetExclusions {
+            paths: vec!["a//b".into()]
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .exclusion_picker
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Invalid folder path"),
+        "bad path must refuse the save: {state:?}"
+    );
+    assert_eq!(
+        db.exclusions().unwrap().len(),
+        2,
+        "a refused save must not change the stored set"
+    );
+}
+
+#[tokio::test]
+async fn exclusion_picker_lists_and_filters_remote() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = base_env(&temp);
+    env.set(
+        "RD_MOCK_LIST",
+        Some(Path::new(
+            "[{\"uid\":\"f1\",\"parentUid\":\"n1\",\"type\":\"folder\",\"name\":\"docs\"},\
+             {\"uid\":\"f2\",\"parentUid\":\"n1\",\"type\":\"file\",\"name\":\"a.txt\"},\
+             {\"uid\":\"f3\",\"parentUid\":\"n1\",\"type\":\"album\",\"name\":\"alb\"},\
+             {\"uid\":\"f4\",\"parentUid\":\"n1\",\"type\":\"file\",\"name\":\"testDoc\",\"mediaType\":\"application/vnd.proton.doc\"}]",
+        )),
+    );
+
+    let (mut svc, evt_rx) = service(&env);
+    svc.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
+    let local = temp.path().join("root");
+    svc.set_pair(&local.display().to_string(), "/my-files").await;
+    svc.stop_sync_loop().await;
+    let _ = last_state(&evt_rx);
+
+    assert!(svc.handle(Command::OpenExclusionPicker).await);
+    let state = last_state(&evt_rx);
+    let picker = &state.exclusion_picker;
+    assert!(picker.open);
+    assert!(!picker.busy);
+    assert!(picker.error.is_none(), "listing must not error: {picker:?}");
+    assert_eq!(picker.path, "");
+    assert_eq!(picker.items.len(), 2, "albums must be filtered: {picker:?}");
+    assert!(picker.items[0].is_dir, "folders sort first");
+    assert_eq!(picker.items[0].rel, "docs");
+    assert_eq!(picker.items[1].rel, "a.txt");
+    assert!(!picker.items[1].is_dir);
+
+    // Drilling into a folder lists its contents.
+    assert!(svc
+        .handle(Command::ExclusionPickerList {
+            path: "docs".into()
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    assert_eq!(state.exclusion_picker.path, "docs");
+    assert_eq!(state.exclusion_picker.items.len(), 2);
+
+    // A malformed path publishes a picker error.
+    assert!(svc
+        .handle(Command::ExclusionPickerList {
+            path: "a//b".into()
+        })
+        .await);
+    let state = last_state(&evt_rx);
+    assert!(
+        state
+            .exclusion_picker
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Invalid folder path"),
+        "malformed path must error: {state:?}"
+    );
+
+    // Closing resets the picker state.
+    assert!(svc.handle(Command::CloseExclusionPicker).await);
+    let state = last_state(&evt_rx);
+    assert!(!state.exclusion_picker.open);
+    assert!(state.exclusion_picker.items.is_empty());
+}
+
+#[tokio::test]
 async fn set_autostart_writes_and_removes_entry() {
     let _lock = ENV_LOCK.lock().await;
     let temp = tempfile::tempdir().unwrap();

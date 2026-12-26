@@ -27,6 +27,7 @@ fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
         size: Some(5),
         claimed_size: Some(5),
         modification_time: Some("2026-01-01T00:00:00.000Z".into()),
+        claimed_modification_time: None,
         media_type: None,
         is_shared: false,
         trash_time: None,
@@ -107,7 +108,7 @@ async fn create_local_dir_and_local_moves() {
     assert!(temp.path().join("root/docs").is_dir());
 
     std::fs::write(temp.path().join("root/docs/a.txt"), b"x").unwrap();
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let from: RelPath = vec!["docs".into(), "a.txt".into()];
     ex.apply(&[Op::MoveLocal {
         from: from.clone(),
@@ -118,7 +119,7 @@ async fn create_local_dir_and_local_moves() {
     .unwrap();
     assert!(temp.path().join("root/docs/b.txt").is_file());
 
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let from: RelPath = vec!["docs".into(), "b.txt".into()];
     ex.apply(&[Op::MoveLocal {
         from: from.clone(),
@@ -187,7 +188,7 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let docs: RelPath = vec!["docs".into()];
     ex.apply(&[Op::DeleteLocal {
         rel: docs.clone(),
@@ -207,7 +208,7 @@ async fn delete_local_removes_outright_and_trash_local_uses_xdg_trash() {
 
     // TrashLocal: contained XDG trash via XDG_DATA_HOME (no other test in
     // this binary touches that variable).
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let a: RelPath = vec!["a.txt".into()];
     let _guard = xdg_lock().await;
     let old = std::env::var_os("XDG_DATA_HOME");
@@ -324,7 +325,7 @@ async fn trash_local_falls_back_to_quarantine() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let a: RelPath = vec!["a.txt".into()];
 
     // Point XDG_DATA_HOME at a FILE: the trash library cannot create its
@@ -460,7 +461,7 @@ async fn download_refuses_to_overwrite_local_edit_after_scan() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let rel: RelPath = vec!["a.txt".into()];
     // The user edits the file after the scan but before the download.
     std::fs::write(temp.path().join("root/a.txt"), b"edited after scan").unwrap();
@@ -546,7 +547,7 @@ async fn quarantine_does_not_overwrite_same_basename() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
 
     let blocker = temp.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
@@ -1003,7 +1004,7 @@ async fn download_rejects_vanished_expected_file() {
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
 
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let rel: RelPath = vec!["a.txt".into()];
     // The user deletes the file after the scan but before the download.
     std::fs::remove_file(temp.path().join("root/a.txt")).unwrap();
@@ -1033,7 +1034,7 @@ async fn move_local_target_exists_is_conflict() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let from: RelPath = vec!["a.txt".into()];
 
     let err = ex
@@ -1090,7 +1091,7 @@ async fn move_local_creates_missing_parents() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let from: RelPath = vec!["a.txt".into()];
 
     ex.apply(&[Op::MoveLocal {
@@ -1115,7 +1116,7 @@ async fn delete_local_of_modified_file_is_conflict() {
     let quarantine = temp.path().join("quarantine");
     let remote = RemotePath::root();
     let ex = executor(&cli, &root, &remote, &staging, &quarantine);
-    let local = scan_local(&root).unwrap().tree;
+    let local = scan_local(&root, &Default::default()).unwrap().tree;
     let rel: RelPath = vec!["a.txt".into()];
 
     // The file changes after the scan: refuse to delete it.

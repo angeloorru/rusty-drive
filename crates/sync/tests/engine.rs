@@ -25,6 +25,7 @@ fn node(uid: &str, parent: &str, name: &str, kind: NodeType) -> RemoteNode {
         size: None,
         claimed_size: None,
         modification_time: Some("2026-01-01T00:00:00.000Z".into()),
+        claimed_modification_time: None,
         media_type: None,
         is_shared: false,
         trash_time: None,
@@ -378,7 +379,7 @@ async fn both_sides_edited_keep_both_preserves_versions() {
     assert!(matches!(out, Outcome::Applied { ops, .. } if ops > 0));
 
     // Both versions survive locally.
-    let local_tree = scan_local(&temp.path().join("root")).unwrap().tree;
+    let local_tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
     let conflict: Vec<_> = local_tree
         .keys()
         .filter(|k| k.last().is_some_and(|n| n.contains("conflict")))
@@ -389,6 +390,130 @@ async fn both_sides_edited_keep_both_preserves_versions() {
     assert_eq!(
         std::fs::read(temp.path().join("root/a.txt")).unwrap(),
         b"local-v2"
+    );
+
+    // The resolution must settle: no copy-of-copy on the next passes,
+    // even when the server-side stamps trail the source mtimes.
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(out, Outcome::Idle { .. }),
+        "conflict resolution must settle: {out:?}"
+    );
+    let tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
+    let copies: Vec<_> = tree
+        .keys()
+        .filter(|k| k.last().is_some_and(|n| n.contains("conflict")))
+        .collect();
+    assert_eq!(copies.len(), 1, "no copy-of-copy: {tree:?}");
+}
+
+#[tokio::test]
+async fn remote_only_tree_with_old_stamps_downloads_and_settles_without_conflict_copies() {
+    // The user's report: a remote tree with an excluded dir, a folder of
+    // files, and a stray file, all with old server-side stamps. The first
+    // pass downloads everything; there must be no phantom both-changed
+    // next pass, and no "(conflict)" copies ever appear.
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+
+    cli.seed(node("u1", "root", "test", NodeType::Folder), vec![])
+        .await;
+    cli.seed(node("u2", "root", "test2", NodeType::Folder), vec![])
+        .await;
+    for (uid, name) in [("u3", "a.txt"), ("u4", "b.txt"), ("u5", "c.txt"),
+                        ("u6", "d.txt"), ("u7", "e.txt")] {
+        let mut n = node(uid, "u2", name, NodeType::File);
+        n.claimed_size = Some(5);
+        n.size = Some(5);
+        // Old stamp: whatever mtime the CLI writes locally can never
+        // equal it, so any local-mtime comparison reads as a change.
+        n.modification_time = Some("2026-06-01T00:00:00.000Z".into());
+        cli.seed(n, b"hello".to_vec()).await;
+    }
+    let mut stray = node("u8", "root", "test.txt", NodeType::File);
+    stray.claimed_size = Some(4);
+    stray.size = Some(4);
+    stray.modification_time = Some("2026-06-01T00:00:00.000Z".into());
+    cli.seed(stray, b"test".to_vec()).await;
+
+    engine
+        .db
+        .set_exclusions(&[vec!["test".to_string()]].into_iter().collect())
+        .unwrap();
+
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { settled: true, .. }),
+        "downloads must settle on the first pass: {out:?}"
+    );
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(out, Outcome::Idle { incomplete: false, .. }),
+        "no phantom conflict pass after downloads: {out:?}"
+    );
+    let tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
+    assert!(
+        !tree
+            .keys()
+            .any(|k| k.last().is_some_and(|n| n.contains("conflict"))),
+        "no conflict copies: {tree:?}"
+    );
+    assert!(
+        !tree.contains_key(&vec!["test".to_string()]),
+        "excluded dir must not download: {tree:?}"
+    );
+}
+
+#[tokio::test]
+async fn local_edit_crossing_a_second_boundary_settles_without_conflict_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, cli) = engine(&temp).await;
+    // A plausible upload-stamp clock, like the real CLI's server-side
+    // modificationTime: the upload stamp lags the local edit time.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    cli.set_clock_ms(now).await;
+
+    std::fs::create_dir_all(temp.path().join("root")).unwrap();
+    std::fs::write(temp.path().join("root/a.txt"), b"v1").unwrap();
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(matches!(out, Outcome::Applied { .. }), "initial upload: {out:?}");
+    assert!(matches!(
+        engine.reconcile_once().await.unwrap(),
+        Outcome::Idle { .. }
+    ));
+
+    // The edit happens in a different second than the upload: the remote
+    // fingerprint must still verify against the local file, otherwise the
+    // next pass sees a phantom both-changed and starts making conflict
+    // copies on every pass.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    std::fs::write(temp.path().join("root/a.txt"), b"v2-longer").unwrap();
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { settled: true, .. }),
+        "a plain local edit must verify and settle: {out:?}"
+    );
+    let out = engine.reconcile_once().await.unwrap();
+    assert!(
+        matches!(out, Outcome::Idle { .. }),
+        "no follow-up pass after a settled edit: {out:?}"
+    );
+    let tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
+    assert!(
+        !tree
+            .keys()
+            .any(|k| k.last().is_some_and(|n| n.contains("conflict"))),
+        "no conflict copies from a plain edit: {tree:?}"
     );
 }
 
@@ -717,7 +842,7 @@ async fn initial_identical_pair_is_baselined_and_first_edit_uploads() {
     cli.set_authenticated(true).await;
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
     std::fs::write(temp.path().join("root/a.txt"), b"hello").unwrap();
-    let local = scan_local(&temp.path().join("root")).unwrap().tree;
+    let local = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
     let local_stat = local[&vec!["a.txt".to_string()]].clone();
 
     // Remote has the identical file (same size/mtime second).
@@ -755,7 +880,7 @@ async fn initial_identical_pair_is_baselined_and_first_edit_uploads() {
         matches!(out, Outcome::Applied { ops: 1, .. }),
         "first local edit after identical initial sync must upload: {out:?}"
     );
-    let tree = scan_local(&temp.path().join("root")).unwrap().tree;
+    let tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
     assert!(
         !tree
             .keys()
@@ -1131,7 +1256,7 @@ async fn partial_batch_failure_baselines_applied_prefix_without_conflicts() {
         std::fs::read(temp.path().join("root/docs2/b.txt")).unwrap(),
         b"two"
     );
-    let tree = scan_local(&temp.path().join("root")).unwrap().tree;
+    let tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
     assert!(
         !tree
             .keys()

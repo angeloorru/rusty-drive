@@ -101,8 +101,36 @@ pub struct SyncState {
     /// the user must confirm the deletion or restore from the cloud.
     #[serde(default)]
     pub emptied: bool,
+    /// Excluded rel paths ("/"-joined, sorted): never synced either way.
+    #[serde(default)]
+    pub excluded: Vec<String>,
     /// XDG autostart entry present (start at login).
     pub autostart: bool,
+}
+
+/// One row of the selective sync picker listing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExclusionItemUi {
+    pub name: String,
+    /// Rel path ("/"-joined) used to toggle the exclusion.
+    pub rel: String,
+    pub is_dir: bool,
+}
+
+/// Selective sync picker state (the radio button's popup). The popup owns
+/// opening/closing visually; this carries the listing data and errors.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExclusionPickerUi {
+    pub open: bool,
+    /// Bumped per listing request; the UI drops stale results.
+    #[serde(rename = "gen")]
+    pub generation: u64,
+    /// A listing is in flight.
+    pub busy: bool,
+    /// Folder currently shown ("/"-joined rel path, "" = the root).
+    pub path: String,
+    pub items: Vec<ExclusionItemUi>,
+    pub error: Option<String>,
 }
 
 /// Tray status for the current UI state. `None` means "leave the tray as
@@ -190,6 +218,9 @@ pub struct UiState {
     /// `error` used by sync/CLI/login failures.
     #[serde(default)]
     pub profile_error: Option<String>,
+    /// Selective sync picker state (listing data, busy flag, errors).
+    #[serde(default)]
+    pub exclusion_picker: ExclusionPickerUi,
 }
 
 impl From<rusty_drive_core::AccountInfo> for AccountUi {
