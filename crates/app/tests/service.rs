@@ -825,11 +825,12 @@ async fn set_exclusions_validates_persists_and_publishes() {
     svc.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
 
     // Without a configured pair the save fails with a picker error.
-    assert!(svc
-        .handle(Command::SetExclusions {
+    assert!(
+        svc.handle(Command::SetExclusions {
             paths: vec!["docs".into()]
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     assert!(
         state
@@ -842,15 +843,17 @@ async fn set_exclusions_validates_persists_and_publishes() {
     );
 
     let local = temp.path().join("root");
-    svc.set_pair(&local.display().to_string(), "/my-files").await;
+    svc.set_pair(&local.display().to_string(), "/my-files")
+        .await;
     svc.stop_sync_loop().await;
     let _ = last_state(&evt_rx);
 
-    assert!(svc
-        .handle(Command::SetExclusions {
+    assert!(
+        svc.handle(Command::SetExclusions {
             paths: vec!["docs/private".into(), "video.mp4".into()]
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     let sync = state.sync.expect("sync state published");
     assert_eq!(
@@ -872,8 +875,8 @@ async fn set_exclusions_validates_persists_and_publishes() {
 
     // Redundant descendants are dropped: the folder's entry already
     // covers everything under it.
-    assert!(svc
-        .handle(Command::SetExclusions {
+    assert!(
+        svc.handle(Command::SetExclusions {
             paths: vec![
                 "docs".into(),
                 "docs/private".into(),
@@ -881,7 +884,8 @@ async fn set_exclusions_validates_persists_and_publishes() {
                 "video.mp4".into()
             ]
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     let sync = state.sync.expect("sync state published");
     assert_eq!(
@@ -891,11 +895,12 @@ async fn set_exclusions_validates_persists_and_publishes() {
     );
 
     // Invalid paths refuse with a picker error.
-    assert!(svc
-        .handle(Command::SetExclusions {
+    assert!(
+        svc.handle(Command::SetExclusions {
             paths: vec!["a//b".into()]
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     assert!(
         state
@@ -931,7 +936,8 @@ async fn exclusion_picker_lists_and_filters_remote() {
     let (mut svc, evt_rx) = service(&env);
     svc.cli = Some(Arc::new(SubprocessCli::new(mock_cli().into())));
     let local = temp.path().join("root");
-    svc.set_pair(&local.display().to_string(), "/my-files").await;
+    svc.set_pair(&local.display().to_string(), "/my-files")
+        .await;
     svc.stop_sync_loop().await;
     let _ = last_state(&evt_rx);
 
@@ -949,21 +955,23 @@ async fn exclusion_picker_lists_and_filters_remote() {
     assert!(!picker.items[1].is_dir);
 
     // Drilling into a folder lists its contents.
-    assert!(svc
-        .handle(Command::ExclusionPickerList {
+    assert!(
+        svc.handle(Command::ExclusionPickerList {
             path: "docs".into()
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     assert_eq!(state.exclusion_picker.path, "docs");
     assert_eq!(state.exclusion_picker.items.len(), 2);
 
     // A malformed path publishes a picker error.
-    assert!(svc
-        .handle(Command::ExclusionPickerList {
+    assert!(
+        svc.handle(Command::ExclusionPickerList {
             path: "a//b".into()
         })
-        .await);
+        .await
+    );
     let state = last_state(&evt_rx);
     assert!(
         state

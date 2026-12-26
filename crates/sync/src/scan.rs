@@ -75,10 +75,7 @@ fn scan_error(path: &Path, e: std::io::Error) -> std::io::Error {
 /// deletions); the error carries the path that failed. Excluded paths are
 /// never listed or descended into; they land in `skipped` so the planner
 /// treats their baseline rows as locally present and unchanged.
-pub fn scan_local(
-    root: &Path,
-    exclusions: &HashSet<RelPath>,
-) -> std::io::Result<LocalScan> {
+pub fn scan_local(root: &Path, exclusions: &HashSet<RelPath>) -> std::io::Result<LocalScan> {
     let mut out = HashMap::new();
     let mut skipped = HashSet::new();
     let mut stack: Vec<(PathBuf, RelPath)> = vec![(root.to_path_buf(), Vec::new())];

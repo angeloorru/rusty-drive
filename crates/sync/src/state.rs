@@ -207,16 +207,15 @@ impl StateDb {
     /// Drop one meta key (pair-change cleanup).
     #[doc(hidden)]
     pub fn delete_meta(&mut self, key: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
         Ok(())
     }
 
     fn read_exclusion_set(&self, key: &str) -> Result<HashSet<RelPath>> {
         let value: Option<String> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()?;
         let Some(value) = value else {
             return Ok(HashSet::new());

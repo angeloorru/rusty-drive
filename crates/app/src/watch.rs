@@ -35,10 +35,11 @@ pub fn is_relevant_event(event: &Event) -> bool {
         return true;
     }
     if !event.paths.is_empty()
-        && event
-            .paths
-            .iter()
-            .all(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(rusty_drive_sync::scan::is_editor_temp))
+        && event.paths.iter().all(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(rusty_drive_sync::scan::is_editor_temp)
+        })
     {
         return false;
     }
@@ -84,8 +85,7 @@ pub fn event_fully_excluded(
         if rel.is_empty() {
             return false; // outside the root: not covered by exclusions
         }
-        exclusions.contains(&rel)
-            || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
+        exclusions.contains(&rel) || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
     };
     event.paths.iter().all(|p| covered(p.as_path()))
 }

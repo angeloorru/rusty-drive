@@ -14,8 +14,8 @@ use rusty_drive_sync::state::StateDb;
 
 use crate::uistate::{SyncState, SyncStatus};
 
-use super::{Internal, Service, exclusions, user_facing_core_error};
 use super::sync::{Hint, sync_loop};
+use super::{Internal, Service, exclusions, user_facing_core_error};
 
 impl Service {
     pub(crate) fn on_sync_loop_exited(&mut self, generation: u64) {

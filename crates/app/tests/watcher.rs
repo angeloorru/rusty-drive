@@ -8,8 +8,9 @@ use notify::event::{
     RenameMode,
 };
 use notify::{Event, EventKind};
-use rusty_drive::watch::{Debouncer, Wake, event_fully_excluded, is_relevant_event,
-                            is_root_recreation_event};
+use rusty_drive::watch::{
+    Debouncer, Wake, event_fully_excluded, is_relevant_event, is_root_recreation_event,
+};
 
 #[test]
 fn relevant_events_accepted() {
@@ -150,9 +151,17 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
     use std::path::PathBuf;
     // A pure swap-file event (every keystroke while editing) must not
     // wake a pass.
-    for name in [".a.txt.kate-swp", ".a.txt.swp", ".#a.txt",
-                 "#a.txt#", ".goutputstream-XXXXXX", ".~lock.a.odt#",
-                 "video.mp4.part", "big.zip.crdownload", ".fuse_hidden001"] {
+    for name in [
+        ".a.txt.kate-swp",
+        ".a.txt.swp",
+        ".#a.txt",
+        "#a.txt#",
+        ".goutputstream-XXXXXX",
+        ".~lock.a.odt#",
+        "video.mp4.part",
+        "big.zip.crdownload",
+        ".fuse_hidden001",
+    ] {
         let mut ev = Event::new(EventKind::Create(CreateKind::File));
         ev.paths.push(PathBuf::from("/root/docs").join(name));
         assert!(
@@ -175,7 +184,10 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
     let mut ev = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)));
     ev.paths.push(PathBuf::from("/root/docs/.a.txt.kate-swp"));
     ev.paths.push(PathBuf::from("/root/docs/a.txt"));
-    assert!(is_relevant_event(&ev), "a rename over the real file must wake a pass");
+    assert!(
+        is_relevant_event(&ev),
+        "a rename over the real file must wake a pass"
+    );
 
     // A rescan flag stays relevant even for a temp-only path list.
     let mut ev = Event::new(EventKind::Other).set_flag(Flag::Rescan);
@@ -187,9 +199,7 @@ fn editor_temp_events_rejected_but_real_saves_accepted() {
 fn events_under_excluded_paths_are_fully_excluded() {
     use std::collections::HashSet;
     let root = std::path::Path::new("/root/docs");
-    let exclusions: HashSet<Vec<String>> = [vec!["frozen".to_string()]]
-        .into_iter()
-        .collect();
+    let exclusions: HashSet<Vec<String>> = [vec!["frozen".to_string()]].into_iter().collect();
     let ev = |paths: &[&str]| {
         let mut e = Event::new(EventKind::Remove(RemoveKind::File));
         e.paths = paths.iter().map(|p| root.join(p)).collect();
@@ -208,16 +218,8 @@ fn events_under_excluded_paths_are_fully_excluded() {
     ));
     // The excluded path itself is noise too (the engine prunes it); its
     // siblings and paths outside the root still wake the loop.
-    assert!(event_fully_excluded(
-        &ev(&["frozen"]),
-        root,
-        &exclusions
-    ));
-    assert!(!event_fully_excluded(
-        &ev(&["real.txt"]),
-        root,
-        &exclusions
-    ));
+    assert!(event_fully_excluded(&ev(&["frozen"]), root, &exclusions));
+    assert!(!event_fully_excluded(&ev(&["real.txt"]), root, &exclusions));
     assert!(!event_fully_excluded(
         &ev(&["frozen/a.txt", "real.txt"]),
         root,
@@ -228,11 +230,7 @@ fn events_under_excluded_paths_are_fully_excluded() {
         paths: vec![std::path::PathBuf::from("/elsewhere/a.txt")],
         attrs: Default::default(),
     };
-    assert!(!event_fully_excluded(
-        &outside,
-        root,
-        &exclusions
-    ));
+    assert!(!event_fully_excluded(&outside, root, &exclusions));
     // An empty exclusion set never filters.
     assert!(!event_fully_excluded(
         &ev(&["frozen/a.txt"]),

@@ -117,7 +117,10 @@ fn upload_agrees_with_plaintext_size() {
         size: 9,
         mtime_ms: 1_797_804_139_000,
     };
-    assert!(!RemoteStat::upload_agrees(&other, &RemoteStat::from_node(&node)));
+    assert!(!RemoteStat::upload_agrees(
+        &other,
+        &RemoteStat::from_node(&node)
+    ));
 
     // Without a claimed size the remote side reads as 0 bytes: only an
     // empty local file verifies.
@@ -127,6 +130,12 @@ fn upload_agrees_with_plaintext_size() {
         size: 0,
         mtime_ms: 0,
     };
-    assert!(RemoteStat::upload_agrees(&empty, &RemoteStat::from_node(&node)));
-    assert!(!RemoteStat::upload_agrees(&local, &RemoteStat::from_node(&node)));
+    assert!(RemoteStat::upload_agrees(
+        &empty,
+        &RemoteStat::from_node(&node)
+    ));
+    assert!(!RemoteStat::upload_agrees(
+        &local,
+        &RemoteStat::from_node(&node)
+    ));
 }

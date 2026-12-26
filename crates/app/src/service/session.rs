@@ -10,8 +10,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::uistate::{Screen, SyncState, UiState};
 
-use super::{Service, user_facing_core_error};
 use super::login::{LoginEvent, login_task};
+use super::{Service, user_facing_core_error};
 
 impl Service {
     /// The CLI binary vanished mid-session: switch to a newly located

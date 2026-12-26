@@ -33,8 +33,8 @@ pub mod session;
 #[doc(hidden)]
 pub mod sync;
 
-pub use actor::{Command, Event, Internal, ServiceHandle, spawn};
 use actor::WakeFn;
+pub use actor::{Command, Event, Internal, ServiceHandle, spawn};
 #[doc(hidden)]
 pub use session::{keyring_probe_needed, login_reset_state, validate_cli_path};
 
@@ -261,9 +261,7 @@ impl Service {
             Command::SetPair { local, remote } => self.set_pair(&local, &remote).await,
             Command::OpenExclusionPicker => self.open_exclusion_picker().await,
             Command::CloseExclusionPicker => self.close_exclusion_picker(),
-            Command::ExclusionPickerList { path } => {
-                self.exclusion_picker_list(&path).await
-            }
+            Command::ExclusionPickerList { path } => self.exclusion_picker_list(&path).await,
             Command::SetExclusions { paths } => self.set_exclusions(&paths),
             Command::SyncNow => {
                 if let Some(hints) = &self.sync_hints {

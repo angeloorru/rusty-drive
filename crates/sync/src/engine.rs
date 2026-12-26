@@ -51,15 +51,12 @@ pub enum Outcome {
     /// excluded subtree. Refused: applying it would move or delete the
     /// excluded content too. The caller should pause and tell the user to
     /// re-include the excluded paths first.
-    ExclusionAncestor {
-        rel: RelPath,
-    },
+    ExclusionAncestor { rel: RelPath },
 }
 
 /// True when `rel` is itself excluded or lies under an excluded path.
 fn excluded_at(rel: &RelPath, exclusions: &HashSet<RelPath>) -> bool {
-    exclusions.contains(rel)
-        || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
+    exclusions.contains(rel) || (1..rel.len()).any(|i| exclusions.contains(&rel[..i].to_vec()))
 }
 
 /// The un-exclusion survivor rule: drop baseline rows that were excluded
@@ -84,9 +81,9 @@ fn drop_reincluded_rows(
             excluded_at(rel, previous)
                 || (!local.contains_key(*rel)
                     && !locally_skipped(rel, skipped)
-                    && previous.iter().any(|e| {
-                        e.len() > rel.len() && &e[..rel.len()] == rel.as_slice()
-                    }))
+                    && previous
+                        .iter()
+                        .any(|e| e.len() > rel.len() && &e[..rel.len()] == rel.as_slice()))
         })
         .filter(|rel| !local.contains_key(*rel) && !locally_skipped(rel, skipped))
         .cloned()
@@ -372,11 +369,13 @@ impl<C: DriveCli + Clone> Engine<C> {
             &mut self.db,
             &mut baseline,
             &ops,
-            &local.tree,
-            &remote.tree,
-            &written,
-            &local_after.tree,
-            &remote_after.tree,
+            &ReconcileInput {
+                pre_local: &local.tree,
+                pre_remote: &remote.tree,
+                written: &written,
+                local: &local_after.tree,
+                remote: &remote_after.tree,
+            },
         )?;
         self.update_missing_counters(
             &mut baseline,
@@ -445,11 +444,13 @@ impl<C: DriveCli + Clone> Engine<C> {
             &mut self.db,
             baseline,
             applied,
-            &no_pre_local,
-            pre_remote,
-            written,
-            &local_after.tree,
-            &remote_after.tree,
+            &ReconcileInput {
+                pre_local: &no_pre_local,
+                pre_remote,
+                written,
+                local: &local_after.tree,
+                remote: &remote_after.tree,
+            },
         ) {
             warn!(error = %e, "failed to reconcile applied op prefix");
         }
@@ -561,22 +562,31 @@ fn has_local_writes(ops: &[Op]) -> bool {
 /// re-planned next pass. Also baselines identical no-row pairs that were
 /// present on both sides (initial-sync pairs).
 ///
-/// `pre_local`/`pre_remote` are the scans the batch was planned from,
-/// `written` carries the exact stat of each file the executor wrote (or
-/// read, for uploads) while applying. Transfers baseline only when the
-/// post-op local file still matches what the transfer touched: a user
-/// edit racing the batch must never be frozen as synchronized. (The
-/// failed-batch prefix path passes an empty `pre_local`, so plain upload
-/// rows there stay unbaselined and are re-planned safely.)
+/// The four scans (plus the executor's written-file stats) that
+/// [`reconcile_baseline`] verifies transfers against.
+struct ReconcileInput<'a> {
+    /// The scans the batch was planned from.
+    pre_local: &'a HashMap<RelPath, LocalStat>,
+    pre_remote: &'a HashMap<RelPath, RemoteStat>,
+    /// The exact stat of each file the executor wrote (or read, for
+    /// uploads) while applying.
+    written: &'a HashMap<RelPath, LocalStat>,
+    /// The post-op scans.
+    local: &'a HashMap<RelPath, LocalStat>,
+    remote: &'a HashMap<RelPath, RemoteStat>,
+}
+
+/// Baseline reconciliation after an applied batch. Transfers baseline
+/// only when the post-op local file still matches what the transfer
+/// touched: a user edit racing the batch must never be frozen as
+/// synchronized. (The failed-batch prefix path passes an empty
+/// `pre_local`, so plain upload rows there stay unbaselined and are
+/// re-planned safely.)
 fn reconcile_baseline(
     db: &mut StateDb,
     rows: &mut HashMap<RelPath, BaselineRow>,
     ops: &[Op],
-    pre_local: &HashMap<RelPath, LocalStat>,
-    pre_remote: &HashMap<RelPath, RemoteStat>,
-    written: &HashMap<RelPath, LocalStat>,
-    local: &HashMap<RelPath, LocalStat>,
-    remote: &HashMap<RelPath, RemoteStat>,
+    input: &ReconcileInput,
 ) -> crate::Result<()> {
     // One transaction: ops apply to the in-memory map and only the final
     // diff is written back (a failure midway rolls back every write).
@@ -586,7 +596,7 @@ fn reconcile_baseline(
         for op in ops {
             match op {
                 Op::CreateRemoteDir { rel } | Op::CreateLocalDir { rel } => {
-                    if let (Some(l), Some(r)) = (local.get(rel), remote.get(rel)) {
+                    if let (Some(l), Some(r)) = (input.local.get(rel), input.remote.get(rel)) {
                         if stats_agree(l, r) {
                             rows.insert(
                                 rel.clone(),
@@ -620,17 +630,17 @@ fn reconcile_baseline(
                 // across revisions, so neither ever equals the local
                 // mtime on a later upload.
                 Op::UploadFile { rel } => {
-                    let Some(l) = local.get(rel) else {
+                    let Some(l) = input.local.get(rel) else {
                         debug!(rel = ?rel, op = %op, "upload did not verify; will re-plan");
                         continue;
                     };
-                    let Some(r) = remote.get(rel) else {
+                    let Some(r) = input.remote.get(rel) else {
                         debug!(rel = ?rel, op = %op, "upload did not verify; will re-plan");
                         continue;
                     };
                     // The stat the upload read: the pre-op scan stat, or
                     // the executor-written stat for conflict copies.
-                    let read_stat = written.get(rel).or_else(|| pre_local.get(rel));
+                    let read_stat = input.written.get(rel).or_else(|| input.pre_local.get(rel));
                     if Some(l) != read_stat {
                         debug!(
                             rel = ?rel,
@@ -667,11 +677,11 @@ fn reconcile_baseline(
                     // of the mtime (write time, source time, or stamp),
                     // and a mismatch there reads as a phantom both-changed
                     // next pass, spawning endless conflict copies.
-                    let Some(l) = local.get(rel) else {
+                    let Some(l) = input.local.get(rel) else {
                         debug!(rel = ?rel, op = %op, "download did not verify; will re-plan");
                         continue;
                     };
-                    let Some(r) = remote.get(rel) else {
+                    let Some(r) = input.remote.get(rel) else {
                         debug!(rel = ?rel, op = %op, "download did not verify; will re-plan");
                         continue;
                     };
@@ -680,10 +690,11 @@ fn reconcile_baseline(
                     // be frozen as synced), and the plaintext size must
                     // match the remote (a corrupted or truncated download
                     // must never be frozen either).
-                    let unchanged = pre_remote
+                    let unchanged = input
+                        .pre_remote
                         .get(rel)
                         .is_some_and(|pre| same_remote(pre, r))
-                        && written.get(rel) == Some(l)
+                        && input.written.get(rel) == Some(l)
                         && l.size == remote_size(r);
                     if unchanged {
                         rows.insert(
@@ -708,8 +719,8 @@ fn reconcile_baseline(
                     // Both sides hold the copy after the follow-up upload;
                     // the follow-up UploadFile op baselines the row via
                     // the upload gate.
-                    if let (Some(l), Some(r)) = (local.get(to), remote.get(to)) {
-                        if written.get(to) == Some(l) && stats_agree(l, r) {
+                    if let (Some(l), Some(r)) = (input.local.get(to), input.remote.get(to)) {
+                        if input.written.get(to) == Some(l) && stats_agree(l, r) {
                             rows.insert(
                                 to.clone(),
                                 BaselineRow {
@@ -765,11 +776,11 @@ fn reconcile_baseline(
         // Baseline-only pairs: identical no-row pairs present on both
         // sides become baseline rows in the same transaction.
         let mut new_rows: Vec<BaselineRow> = Vec::new();
-        for (rel, l) in local {
+        for (rel, l) in input.local {
             if rows.contains_key(rel) {
                 continue;
             }
-            if let Some(r) = remote.get(rel) {
+            if let Some(r) = input.remote.get(rel) {
                 if stats_agree(l, r) {
                     new_rows.push(BaselineRow {
                         rel: rel.clone(),

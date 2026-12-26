@@ -56,7 +56,10 @@ async fn engine(temp: &tempfile::TempDir) -> (Engine<InMemoryCli>, InMemoryCli) 
 fn state_db_exclusions_round_trip() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = StateDb::open(&temp.path().join("state.db")).unwrap();
-    assert!(db.exclusions().unwrap().is_empty(), "absent key = empty set");
+    assert!(
+        db.exclusions().unwrap().is_empty(),
+        "absent key = empty set"
+    );
 
     let exclusions = set(&[&["docs", "private"], &["video.mp4"]]);
     db.set_exclusions(&exclusions).unwrap();
@@ -89,8 +92,7 @@ fn local_scan_prunes_excluded_paths_into_skipped() {
     std::fs::write(temp.path().join("drop/b.txt"), b"drop").unwrap();
     std::fs::write(temp.path().join("video.mp4"), b"drop").unwrap();
 
-    let scan =
-        scan_local(temp.path(), &set(&[&["drop"], &["video.mp4"]])).unwrap();
+    let scan = scan_local(temp.path(), &set(&[&["drop"], &["video.mp4"]])).unwrap();
     assert!(scan.tree.contains_key(&rel(&["docs"])));
     assert!(scan.tree.contains_key(&rel(&["docs", "a.txt"])));
     assert!(
@@ -161,7 +163,11 @@ async fn excluded_subtree_freezes_and_survives() {
     let out = engine.reconcile_once().await.unwrap();
     assert!(matches!(out, Outcome::Applied { settled: true, .. }));
     assert!(
-        engine.db.rows().unwrap().contains_key(&rel(&["drop", "b.txt"])),
+        engine
+            .db
+            .rows()
+            .unwrap()
+            .contains_key(&rel(&["drop", "b.txt"])),
         "baseline covers the subtree before exclusion"
     );
 
@@ -170,11 +176,21 @@ async fn excluded_subtree_freezes_and_survives() {
     engine.db.set_exclusions(&set(&[&["drop"]])).unwrap();
     let out = engine.reconcile_once().await.unwrap();
     assert!(
-        matches!(out, Outcome::Idle { incomplete: false, .. }),
+        matches!(
+            out,
+            Outcome::Idle {
+                incomplete: false,
+                ..
+            }
+        ),
         "exclusion must not plan anything: {out:?}"
     );
     assert!(
-        engine.db.rows().unwrap().contains_key(&rel(&["drop", "b.txt"])),
+        engine
+            .db
+            .rows()
+            .unwrap()
+            .contains_key(&rel(&["drop", "b.txt"])),
         "excluded baseline rows must stay in the db (shielded)"
     );
 
@@ -182,7 +198,13 @@ async fn excluded_subtree_freezes_and_survives() {
     std::fs::write(temp.path().join("root/drop/b.txt"), b"two").unwrap();
     let out = engine.reconcile_once().await.unwrap();
     assert!(
-        matches!(out, Outcome::Idle { incomplete: false, .. }),
+        matches!(
+            out,
+            Outcome::Idle {
+                incomplete: false,
+                ..
+            }
+        ),
         "excluded local edits must never upload: {out:?}"
     );
 
@@ -216,7 +238,13 @@ async fn excluded_remote_files_never_download() {
     engine.db.set_exclusions(&set(&[&["drop"]])).unwrap();
     let out = engine.reconcile_once().await.unwrap();
     assert!(
-        matches!(out, Outcome::Idle { incomplete: false, .. }),
+        matches!(
+            out,
+            Outcome::Idle {
+                incomplete: false,
+                ..
+            }
+        ),
         "excluded remote content must not download: {out:?}"
     );
     assert!(
@@ -239,7 +267,10 @@ async fn deleting_an_ancestor_of_an_exclusion_pauses() {
     let out = engine.reconcile_once().await.unwrap();
     assert!(matches!(out, Outcome::Applied { settled: true, .. }));
 
-    engine.db.set_exclusions(&set(&[&["photos", "sub"]])).unwrap();
+    engine
+        .db
+        .set_exclusions(&set(&[&["photos", "sub"]]))
+        .unwrap();
     let out = engine.reconcile_once().await.unwrap();
     assert!(matches!(out, Outcome::Idle { .. }));
 
@@ -256,7 +287,11 @@ async fn deleting_an_ancestor_of_an_exclusion_pauses() {
     }
     // The remote still holds the excluded subtree.
     assert!(
-        engine.db.rows().unwrap().contains_key(&rel(&["photos", "sub", "b.txt"])),
+        engine
+            .db
+            .rows()
+            .unwrap()
+            .contains_key(&rel(&["photos", "sub", "b.txt"])),
         "excluded baseline rows must survive the refused pass"
     );
 }
@@ -271,7 +306,10 @@ async fn renaming_an_ancestor_of_an_exclusion_pauses() {
     let out = engine.reconcile_once().await.unwrap();
     assert!(matches!(out, Outcome::Applied { settled: true, .. }));
 
-    engine.db.set_exclusions(&set(&[&["photos", "sub"]])).unwrap();
+    engine
+        .db
+        .set_exclusions(&set(&[&["photos", "sub"]]))
+        .unwrap();
     let out = engine.reconcile_once().await.unwrap();
     assert!(matches!(out, Outcome::Idle { .. }));
 
@@ -338,7 +376,10 @@ async fn reinclude_after_local_delete_restores_from_remote() {
         "remote folder must never be trashed by re-inclusion"
     );
     let out = engine.reconcile_once().await.unwrap();
-    assert!(matches!(out, Outcome::Idle { .. }), "must settle after restore");
+    assert!(
+        matches!(out, Outcome::Idle { .. }),
+        "must settle after restore"
+    );
 }
 
 #[tokio::test]
@@ -361,7 +402,10 @@ async fn reinclude_after_partial_local_delete_re_downloads_only_missing() {
 
     engine.db.set_exclusions(&HashSet::new()).unwrap();
     let out = engine.reconcile_once().await.unwrap();
-    assert!(matches!(out, Outcome::Applied { .. }), "re-inclusion: {out:?}");
+    assert!(
+        matches!(out, Outcome::Applied { .. }),
+        "re-inclusion: {out:?}"
+    );
     assert!(
         temp.path().join("root/docs/a.txt").exists(),
         "the deleted file re-downloads"

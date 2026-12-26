@@ -231,7 +231,6 @@ impl InMemoryCli {
         (now.to_string(), now)
     }
 
-
     /// Resolve a remote path to a uid.
     async fn resolve(&self, path: &RemotePath) -> Result<String> {
         let fs = self.fs.lock().await;
@@ -419,7 +418,7 @@ impl InMemoryCli {
                             size: Some(size),
                             claimed_size: Some(size),
                             modification_time: Some(mtime),
-                                                media_type: None,
+                            media_type: None,
                             is_shared: false,
                             trash_time: None,
                         },
@@ -448,7 +447,7 @@ impl InMemoryCli {
                     size: Some(size),
                     claimed_size: Some(size),
                     modification_time: Some(mtime),
-                                media_type: None,
+                    media_type: None,
                     is_shared: false,
                     trash_time: None,
                 },
@@ -490,7 +489,7 @@ impl InMemoryCli {
                 size: None,
                 claimed_size: None,
                 modification_time: Some(mtime),
-                        media_type: None,
+                media_type: None,
                 is_shared: false,
                 trash_time: None,
             },
@@ -690,7 +689,7 @@ impl DriveCli for InMemoryCli {
             size: None,
             claimed_size: None,
             modification_time: Some(mtime),
-                media_type: None,
+            media_type: None,
             is_shared: false,
             trash_time: None,
         };

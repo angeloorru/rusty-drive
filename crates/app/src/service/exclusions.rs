@@ -10,8 +10,8 @@ use rusty_drive_core::{DriveCli, NodeType, RemotePath, SubprocessCli};
 use rusty_drive_sync::model::RelPath;
 use rusty_drive_sync::state::StateDb;
 
-use super::{Service, user_facing_core_error};
 use super::sync::Hint;
+use super::{Service, user_facing_core_error};
 
 impl Service {
     /// The picker's remote base: the configured remote root, or the whole
@@ -64,7 +64,8 @@ impl Service {
     /// put its file/folder rows into the picker state. Rows carry rel
     /// paths so the UI can toggle exclusions without round trips.
     async fn fill_exclusion_picker(&mut self, cli: &Arc<SubprocessCli>, root: &str, path: &str) {
-        self.state.exclusion_picker.generation = self.state.exclusion_picker.generation.wrapping_add(1);
+        self.state.exclusion_picker.generation =
+            self.state.exclusion_picker.generation.wrapping_add(1);
         self.state.exclusion_picker.busy = true;
         self.state.exclusion_picker.error = None;
         self.state.exclusion_picker.path = path.to_owned();
@@ -140,8 +141,7 @@ impl Service {
                     .iter()
                     .any(|s| s.is_empty() || s == "." || s == "..")
             {
-                self.state.exclusion_picker.error =
-                    Some(format!("Invalid folder path: {path}"));
+                self.state.exclusion_picker.error = Some(format!("Invalid folder path: {path}"));
                 self.publish_current();
                 return;
             }
@@ -152,7 +152,7 @@ impl Service {
         // descendants as checked and disabled, so saving them would be
         // redundant).
         let full = set.clone();
-        set.retain(|rel| !(1..rel.len()).any(|i| full.contains(&rel[..i].to_vec())));
+        set.retain(|rel| !(1..rel.len()).any(|i| full.contains(&rel[..i])));
         let (Some(local), Some(remote)) = (
             self.settings.local_root.clone(),
             self.settings.remote_root.clone(),
@@ -166,15 +166,13 @@ impl Service {
         let mut db = match StateDb::open(&pdir.join("state.db")) {
             Ok(db) => db,
             Err(e) => {
-                self.state.exclusion_picker.error =
-                    Some(format!("Cannot open sync state: {e}"));
+                self.state.exclusion_picker.error = Some(format!("Cannot open sync state: {e}"));
                 self.publish_current();
                 return;
             }
         };
         if let Err(e) = db.set_exclusions(&set) {
-            self.state.exclusion_picker.error =
-                Some(format!("Cannot save exclusions: {e}"));
+            self.state.exclusion_picker.error = Some(format!("Cannot save exclusions: {e}"));
             self.publish_current();
             return;
         }
@@ -185,8 +183,7 @@ impl Service {
         };
         // Acknowledge the save: the popup closes on this even when the
         // canonical set did not change.
-        self.state.exclusion_picker.save_gen =
-            self.state.exclusion_picker.save_gen.wrapping_add(1);
+        self.state.exclusion_picker.save_gen = self.state.exclusion_picker.save_gen.wrapping_add(1);
         self.forward_hint(Hint::Sync);
         self.publish_current();
     }

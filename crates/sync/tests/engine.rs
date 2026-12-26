@@ -378,7 +378,9 @@ async fn both_sides_edited_keep_both_preserves_versions() {
     assert!(matches!(out, Outcome::Applied { ops, .. } if ops > 0));
 
     // Both versions survive locally.
-    let local_tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
+    let local_tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
     let conflict: Vec<_> = local_tree
         .keys()
         .filter(|k| k.last().is_some_and(|n| n.contains("conflict")))
@@ -422,8 +424,13 @@ async fn remote_only_tree_with_old_stamps_downloads_and_settles_without_conflict
         .await;
     cli.seed(node("u2", "root", "test2", NodeType::Folder), vec![])
         .await;
-    for (uid, name) in [("u3", "a.txt"), ("u4", "b.txt"), ("u5", "c.txt"),
-                        ("u6", "d.txt"), ("u7", "e.txt")] {
+    for (uid, name) in [
+        ("u3", "a.txt"),
+        ("u4", "b.txt"),
+        ("u5", "c.txt"),
+        ("u6", "d.txt"),
+        ("u7", "e.txt"),
+    ] {
         let mut n = node(uid, "u2", name, NodeType::File);
         n.claimed_size = Some(5);
         n.size = Some(5);
@@ -450,7 +457,13 @@ async fn remote_only_tree_with_old_stamps_downloads_and_settles_without_conflict
     );
     let out = engine.reconcile_once().await.unwrap();
     assert!(
-        matches!(out, Outcome::Idle { incomplete: false, .. }),
+        matches!(
+            out,
+            Outcome::Idle {
+                incomplete: false,
+                ..
+            }
+        ),
         "no phantom conflict pass after downloads: {out:?}"
     );
     let tree = scan_local(&temp.path().join("root"), &Default::default())
@@ -483,7 +496,10 @@ async fn local_edit_crossing_a_second_boundary_settles_without_conflict_copies()
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
     std::fs::write(temp.path().join("root/a.txt"), b"v1").unwrap();
     let out = engine.reconcile_once().await.unwrap();
-    assert!(matches!(out, Outcome::Applied { .. }), "initial upload: {out:?}");
+    assert!(
+        matches!(out, Outcome::Applied { .. }),
+        "initial upload: {out:?}"
+    );
     assert!(matches!(
         engine.reconcile_once().await.unwrap(),
         Outcome::Idle { .. }
@@ -841,7 +857,9 @@ async fn initial_identical_pair_is_baselined_and_first_edit_uploads() {
     cli.set_authenticated(true).await;
     std::fs::create_dir_all(temp.path().join("root")).unwrap();
     std::fs::write(temp.path().join("root/a.txt"), b"hello").unwrap();
-    let local = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
+    let local = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
     let local_stat = local[&vec!["a.txt".to_string()]].clone();
 
     // Remote has the identical file (same size/mtime second).
@@ -879,7 +897,9 @@ async fn initial_identical_pair_is_baselined_and_first_edit_uploads() {
         matches!(out, Outcome::Applied { ops: 1, .. }),
         "first local edit after identical initial sync must upload: {out:?}"
     );
-    let tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
+    let tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
     assert!(
         !tree
             .keys()
@@ -1255,7 +1275,9 @@ async fn partial_batch_failure_baselines_applied_prefix_without_conflicts() {
         std::fs::read(temp.path().join("root/docs2/b.txt")).unwrap(),
         b"two"
     );
-    let tree = scan_local(&temp.path().join("root"), &Default::default()).unwrap().tree;
+    let tree = scan_local(&temp.path().join("root"), &Default::default())
+        .unwrap()
+        .tree;
     assert!(
         !tree
             .keys()

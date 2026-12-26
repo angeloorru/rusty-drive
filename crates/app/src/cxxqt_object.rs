@@ -654,10 +654,7 @@ impl qobject::AppController {
             .send(Command::CloseExclusionPicker);
     }
 
-    pub fn exclusion_picker_list(
-        mut self: Pin<&mut Self>,
-        path: cxx_qt_lib::QString,
-    ) {
+    pub fn exclusion_picker_list(mut self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
         self.as_mut()
             .rust_mut()
             .service
